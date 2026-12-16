@@ -12,9 +12,26 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "BlueDive",
         "width": 800,
         "height": 600
+      },
+      {
+        "label": "overlay",
+        "title": "BlueDive status",
+        "url": "overlay.html",
+        "width": 440,
+        "height": 170,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false
       }
     ],
     "security": {

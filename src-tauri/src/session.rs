@@ -10,15 +10,17 @@ use crate::error::AppError;
 use crate::input::SendInputDriver;
 use crate::models::gemini::GeminiPlanner;
 use crate::models::{GeminiConnection, GeminiJudge, ModelError};
+use crate::overlay::{DockClearingInput, OverlayStatus, OverlayWindow};
 use crate::quick::AppLauncher;
 use crate::safety::Mode;
 use crate::secrets::SecretStore;
 use crate::win::window::SystemForegroundWindow;
 use async_trait::async_trait;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -49,6 +51,15 @@ struct ActiveRun {
     /// Only a run that really acts can be taken over; a dry run touches nothing.
     interruptible: bool,
     started: Instant,
+    /// Set by the run itself when the agent has stopped, so an old run that is still in the slot
+    /// is not mistaken for one that is going.
+    finished: Arc<AtomicBool>,
+}
+
+impl ActiveRun {
+    fn is_running(&self) -> bool {
+        !self.finished.load(Ordering::Acquire)
+    }
 }
 
 type RunSlot = Arc<Mutex<Option<ActiveRun>>>;
@@ -82,7 +93,15 @@ impl AppState {
     /// A handle that can cancel the current run from any thread (used by the Esc-twice hook).
     pub fn stop_handler(&self) -> impl Fn() + Send + 'static {
         let run = Arc::clone(&self.run);
-        move || cancel_current(&run)
+        move || {
+            cancel_current(&run);
+        }
+    }
+
+    /// Cancels the run that is going, exactly as the Stop button does. Returns whether there was
+    /// one, so the caller can tell "stopped a run" from "nothing was running".
+    pub fn stop_current_run(&self) -> bool {
+        cancel_current(&self.run)
     }
 
     /// A handle for the input hook to call when the user touches the mouse or keyboard. It
@@ -126,9 +145,15 @@ fn should_take_over(interruptible: bool, run_age: Duration, confirming: bool) ->
     interruptible && !confirming && run_age >= TAKEOVER_GRACE
 }
 
-fn cancel_current(run: &RunSlot) {
-    if let Some(active) = run.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-        active.cancel.cancel();
+/// The one way to stop a run. The Stop button, Esc twice and the Dock hotkey all end here, so
+/// they cancel exactly the same things. Returns whether a run was going.
+fn cancel_current(run: &RunSlot) -> bool {
+    match run.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        Some(active) if active.is_running() => {
+            active.cancel.cancel();
+            true
+        }
+        _ => false,
     }
 }
 
@@ -154,18 +179,26 @@ impl Confirmer for ChannelConfirmer {
     }
 }
 
-/// Runs the agent and forwards its events to the interface. Both halves finish before this
-/// returns, so no task is left behind.
+/// Runs the agent and forwards its events to the interface and to the Dock. Both halves finish
+/// before this returns, so no task is left behind.
 async fn run_and_forward(
     agent: Agent,
     goal: String,
     mode: Mode,
     on_event: Channel<Event>,
+    overlay: OverlayWindow,
     cancel: CancellationToken,
+    finished: Arc<AtomicBool>,
 ) {
     let (sender, mut receiver) = mpsc::channel::<Event>(EVENT_BUFFER);
     let forwarder = tauri::async_runtime::spawn(async move {
         while let Some(event) = receiver.recv().await {
+            // The Dock is a courtesy: if it cannot be updated, the run carries on.
+            if let Some(status) = OverlayStatus::from_event(&event)
+                && let Err(error) = overlay.publish(&status)
+            {
+                tracing::warn!(%error, "could not update the overlay");
+            }
             // If the interface is gone there is nobody to tell: stop forwarding. Dropping the
             // receiver then makes the agent's next send fail, which ends the run.
             if on_event.send(event).is_err() {
@@ -174,6 +207,7 @@ async fn run_and_forward(
         }
     });
     agent.run(&goal, mode, &sender, &cancel).await;
+    finished.store(true, Ordering::Release);
     drop(sender);
     let _ = forwarder.await;
 }
@@ -181,6 +215,7 @@ async fn run_and_forward(
 /// Starts a run. Any run already in progress is stopped first.
 #[tauri::command]
 pub async fn start_run(
+    app: AppHandle,
     state: State<'_, AppState>,
     goal: String,
     mode: Mode,
@@ -204,9 +239,9 @@ pub async fn start_run(
         .get(PROVIDER_GEMINI)?
         .ok_or(ModelError::MissingKey)?;
     let base_url = Url::parse(GeminiConnection::DEFAULT_BASE_URL)
-        .map_err(|e| AppError::Message(e.to_string()))?;
+        .map_err(|error| AppError::Message(error.to_string()))?;
     let model = model
-        .filter(|m| !m.trim().is_empty())
+        .filter(|model_name| !model_name.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_MODEL.to_string());
     let connection = Arc::new(GeminiConnection::new(key, base_url)?);
     let planner = GeminiPlanner::new(Arc::clone(&connection), model);
@@ -215,11 +250,16 @@ pub async fn start_run(
     state.stop_and_wait().await;
 
     let takeover = Takeover::default();
+    let overlay = OverlayWindow::new(app);
     let agent = Agent::new(AgentParts {
         planner: Arc::new(planner),
         judge: Arc::new(judge),
         capture: Arc::clone(&state.capture),
-        input: Arc::new(SendInputDriver::new()),
+        // The Dock steps aside for any mouse action that would land on it.
+        input: Arc::new(DockClearingInput::new(
+            SendInputDriver::new(),
+            overlay.clone(),
+        )),
         confirmer: Arc::new(ChannelConfirmer {
             slot: Arc::clone(&state.confirm),
         }),
@@ -228,14 +268,30 @@ pub async fn start_run(
     })
     .with_takeover(takeover.clone());
     let cancel = CancellationToken::new();
-    let handle =
-        tauri::async_runtime::spawn(run_and_forward(agent, goal, mode, on_event, cancel.clone()));
+    // Show the Dock right away, so the user sees that BlueDive heard them.
+    if let Err(error) = overlay
+        .reveal()
+        .and_then(|()| overlay.publish(&OverlayStatus::starting()))
+    {
+        tracing::warn!(%error, "could not show the overlay");
+    }
+    let finished = Arc::new(AtomicBool::new(false));
+    let handle = tauri::async_runtime::spawn(run_and_forward(
+        agent,
+        goal,
+        mode,
+        on_event,
+        overlay,
+        cancel.clone(),
+        Arc::clone(&finished),
+    ));
     *state.run.lock().unwrap_or_else(PoisonError::into_inner) = Some(ActiveRun {
         cancel,
         handle,
         takeover,
         interruptible: mode == Mode::Drive,
         started: Instant::now(),
+        finished,
     });
     Ok(())
 }

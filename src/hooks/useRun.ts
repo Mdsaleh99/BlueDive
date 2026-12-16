@@ -67,22 +67,36 @@ export function useRun(api: Api = tauriApi) {
     [api, handleEvent, setRunningBoth],
   );
 
-  const stop = useCallback(() => {
-    void api.stopRun();
+  /** Asks the core to stop the current run. A failure is shown to the user, never swallowed. */
+  const stop = useCallback(async () => {
+    try {
+      await api.stopRun();
+    } catch (stopError) {
+      setError(`Could not stop the run: ${String(stopError)}`);
+    }
   }, [api]);
 
+  /** Sends the user's answer to a pending confirmation. */
   const answer = useCallback(
-    (approve: boolean) => {
+    async (approve: boolean) => {
       setConfirm(null);
-      void api.answerConfirm(approve);
+      try {
+        await api.answerConfirm(approve);
+      } catch (answerError) {
+        setError(`Could not send your answer: ${String(answerError)}`);
+      }
     },
     [api],
   );
 
-  // Stop a run that is still going when the interface goes away.
+  // Stop a run that is still going when the interface goes away. The component is already gone,
+  // so there is no state left to update: a failure can only be logged.
   useEffect(
     () => () => {
-      if (runningRef.current) void api.stopRun();
+      if (!runningRef.current) return;
+      api.stopRun().catch((stopError: unknown) => {
+        console.error("Could not stop the run while closing the interface:", stopError);
+      });
     },
     [api],
   );

@@ -1,0 +1,16 @@
+/*
+ * Radix Themes shows the default arrow over buttons, checkboxes and similar controls. Desktop
+ * apps in this style show a pointing hand instead, which tells the user the control is
+ * clickable. Disabled controls keep Radix's own "not allowed" cursor.
+ *
+ * Import this after "@radix-ui/themes/styles.css" so these values win.
+ */
+.radix-themes {
+  --cursor-button: pointer;
+  --cursor-checkbox: pointer;
+  --cursor-radio: pointer;
+  --cursor-switch: pointer;
+  --cursor-menu-item: pointer;
+  --cursor-slider-thumb: pointer;
+  --cursor-slider-thumb-active: pointer;
+}

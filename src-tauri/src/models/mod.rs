@@ -18,6 +18,7 @@ mod progress;
 use crate::capture::Frame;
 use crate::commands::Command;
 use async_trait::async_trait;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -60,6 +61,10 @@ pub enum ModelError {
     #[error("the model service returned HTTP {status}: {body}")]
     Status { status: u16, body: String },
     /// The service accepted the request but reported a problem part-way (e.g. overloaded).
+    /// The API key has used up its allowance (requests per minute or per day). `retry_after` is
+    /// how long Google says to wait, when it says.
+    #[error("the model service is limiting how often this API key can be used (HTTP 429)")]
+    RateLimited { retry_after: Option<Duration> },
     #[error("the model service reported an error ({code}): {message}")]
     Service { code: String, message: String },
     #[error("unexpected response from the model: {0}")]
@@ -75,7 +80,9 @@ impl ModelError {
     /// retry is worthwhile.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::Status { status, .. } => *status == 429 || *status >= 500,
+            // Rate limits are not listed: the connection has already waited and retried once
+            // when the wait was short, and a longer wait should be shown to the user instead.
+            Self::Status { status, .. } => *status >= 500,
             Self::Service { code, .. } => {
                 let code = code.to_ascii_lowercase();
                 ["unavailable", "exhausted", "rate", "overloaded", "internal"]

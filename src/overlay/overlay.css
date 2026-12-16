@@ -1,0 +1,315 @@
+/* Layout and look of the status overlay. Colours, sizes and timings come from tokens.css. */
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  /* The window is transparent: only the Dock itself is painted. */
+  background: transparent;
+  overflow: hidden;
+  font-family: var(--dock-font-family);
+  font-size: var(--dock-font-size);
+  color: var(--dock-color-ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* The logo above, the pill below, centred, with room around them so shadows are not clipped. */
+.dock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.dock-logo {
+  width: var(--dock-size-logo);
+  height: auto;
+  overflow: visible;
+  filter: drop-shadow(0 4px 10px rgb(3 20 30 / 30%));
+}
+
+.logo-slab {
+  fill: var(--dock-color-accent);
+}
+
+.logo-cursor {
+  fill: var(--dock-color-deep);
+  stroke: #fff;
+  stroke-width: 11.28;
+  stroke-linejoin: round;
+}
+
+.logo-cursor-ghost {
+  fill: var(--dock-color-accent);
+  stroke: none;
+}
+
+.logo-badge {
+  fill: var(--dock-color-done);
+  stroke: var(--dock-color-surface);
+  stroke-width: 8;
+}
+
+.logo-check {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 12;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/*
+ * The pill. One solid surface, one hairline edge and one shadow. It is a rounded rectangle, not
+ * a capsule, to echo the soft corners of the logo's slab. Where the browser supports it, the
+ * corners are squircles, which curve more gently than plain arcs.
+ */
+.status-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 240px;
+  max-width: 100%;
+  min-height: var(--dock-size-pill-height);
+  padding: 0 6px 0 16px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--dock-color-hairline);
+  border-radius: var(--dock-radius-pill);
+  corner-shape: squircle;
+  background: var(--dock-color-surface);
+  box-shadow: var(--dock-shadow-pill);
+  white-space: nowrap;
+}
+
+.status-text {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* A word that rolls: only its own box shows, so the old and new text slide inside a window. */
+.rolling-text {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+
+/* Text that is too long for the bar ends in an ellipsis. The controls on the right stay put. */
+.rolling-line {
+  display: block;
+  min-width: 0;
+  padding-block: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Only the state word is coloured. It is medium weight: bold text looks heavy on a small bar. */
+.status-label {
+  flex: none;
+  color: var(--tone-color);
+  font-weight: 500;
+  --shimmer-base: var(--tone-color);
+  --shimmer-light: #fff;
+}
+
+/* While busy, the state word is soft white with a sky-blue sweep, calmer than solid blue. */
+.status-label[data-shimmering="true"] {
+  --shimmer-base: var(--dock-color-ink);
+  --shimmer-light: var(--dock-color-accent);
+}
+
+.status-detail {
+  flex: 0 1 auto;
+  color: var(--dock-color-ink-muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  --shimmer-base: var(--dock-color-ink-muted);
+  --shimmer-light: var(--dock-color-ink);
+}
+
+/* Dots that step from none to three while BlueDive waits, in a box wide enough for all three. */
+.waiting-dots {
+  display: inline-block;
+  flex: none;
+  width: 1.3em;
+  margin-left: -6px;
+  color: var(--dock-color-accent);
+  font-weight: 500;
+}
+
+.waiting-dots::after {
+  content: "";
+  animation: waiting-dots 1.2s steps(1, end) infinite;
+}
+
+@keyframes waiting-dots {
+  0% {
+    content: "";
+  }
+  25% {
+    content: ".";
+  }
+  50% {
+    content: "..";
+  }
+  75% {
+    content: "...";
+  }
+}
+
+/*
+ * While BlueDive is busy, a soft band of light sweeps across the text, again and again. The
+ * band is a gradient painted into the letters themselves, so the text keeps its own shape.
+ */
+.rolling-text[data-shimmering="true"] .rolling-line {
+  color: transparent;
+  background-image: linear-gradient(
+    100deg,
+    var(--shimmer-base) 38%,
+    var(--shimmer-light) 50%,
+    var(--shimmer-base) 62%
+  );
+  background-size: 260% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  animation: text-shimmer 2.4s linear infinite;
+}
+
+@keyframes text-shimmer {
+  from {
+    background-position: 130% 0;
+  }
+  to {
+    background-position: -30% 0;
+  }
+}
+
+.status-elapsed {
+  flex: none;
+  color: var(--dock-color-ink-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Buttons in the pill: rounded rectangles, quiet until hovered, pressed in when clicked. */
+.control-button {
+  flex: none;
+  gap: 6px;
+  font-weight: 600;
+  transition:
+    background-color var(--dock-duration-fast) var(--dock-easing-standard),
+    transform var(--dock-duration-fast) var(--dock-easing-standard);
+}
+
+.control-button:active {
+  transform: scale(0.96);
+}
+
+.stop-button:hover {
+  color: var(--dock-color-error);
+}
+
+/* A problem starting a run, shown under the goal field so the typed goal is kept. */
+.dock-problem {
+  max-width: 100%;
+  text-align: center;
+}
+
+/* The time left to answer, drawn along the bottom edge of the pill. */
+.pill-countdown {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+/* The idle pill holds the goal field and the dashboard button. */
+.prompt-pill {
+  width: 340px;
+  padding: 4px 8px 4px 4px;
+  gap: var(--space-2);
+}
+
+/* A solid field, not a tint: Themes' own variants are see-through, so the colours are set here. */
+.prompt-field .rt-TextFieldRoot {
+  background-color: var(--dock-color-input);
+  box-shadow: inset 0 0 0 1px var(--dock-color-hairline);
+  color: var(--dock-color-input-ink);
+}
+
+/* The field is focused the moment the Dock opens, so the focus mark must be calm: a thin light
+   outline in place of Themes' thick accent one. It is still plainly visible for keyboard use. */
+.prompt-field .rt-TextFieldRoot:has(.rt-TextFieldInput:focus) {
+  outline: 1px solid rgb(255 255 255 / 45%);
+  outline-offset: -1px;
+}
+
+.prompt-field .rt-TextFieldInput {
+  color: var(--dock-color-input-ink);
+}
+
+/* The send button: white and clear when there is a goal to send. With nothing typed it is still
+   visible, only dimmer, so the user can see where it is. */
+.prompt-field .rt-IconButton[type="submit"] {
+  background-color: #ffffff;
+  color: var(--dock-color-deep);
+}
+
+.prompt-field .rt-IconButton[type="submit"]:disabled {
+  background-color: rgb(255 255 255 / 16%);
+  color: rgb(255 255 255 / 70%);
+}
+
+.prompt-field .rt-TextFieldInput::placeholder {
+  color: var(--dock-color-input-placeholder);
+  opacity: 1;
+}
+
+.prompt-form,
+.prompt-field {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The tone decides the colour of the dot and the countdown. */
+[data-tone="accent"] {
+  --tone-color: var(--dock-color-accent);
+}
+
+[data-tone="hold"] {
+  --tone-color: var(--dock-color-hold);
+}
+
+[data-tone="error"] {
+  --tone-color: var(--dock-color-error);
+}
+
+[data-tone="done"] {
+  --tone-color: var(--dock-color-done);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .control-button {
+    transition: none;
+  }
+
+  .waiting-dots::after {
+    animation: none;
+    content: "...";
+  }
+
+  /* No sweep: the text keeps its plain colour. */
+  .rolling-text[data-shimmering="true"] .rolling-line {
+    color: var(--shimmer-base);
+    background-image: none;
+    animation: none;
+  }
+}

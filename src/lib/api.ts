@@ -21,6 +21,7 @@ export type StopReason =
   | { kind: "declined" }
   | { kind: "maxSteps" }
   | { kind: "stuck" }
+  | { kind: "rateLimited"; detail: number | null }
   | { kind: "modelError" | "captureError" | "inputError"; detail: string };
 
 /** Progress messages streamed from the agent while it works. */

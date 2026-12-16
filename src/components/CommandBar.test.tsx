@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { renderWithTheme as render } from "../test-utils";
 import { CommandBar } from "./CommandBar";
 
 const noop = () => {};
@@ -30,7 +31,7 @@ describe("CommandBar", () => {
   it("reports mode changes", async () => {
     const onModeChange = vi.fn();
     render(<CommandBar running={false} mode="dry-run" onModeChange={onModeChange} onRun={noop} onStop={noop} />);
-    await userEvent.selectOptions(screen.getByLabelText("Mode"), "drive");
+    await userEvent.click(screen.getByRole("radio", { name: "Drive (acts for real)" }));
     expect(onModeChange).toHaveBeenCalledWith("drive");
   });
 });

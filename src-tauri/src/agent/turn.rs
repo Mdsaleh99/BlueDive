@@ -230,6 +230,9 @@ impl Agent {
         match outcome {
             Ok(()) => Ok(summary),
             Err(ModelError::Cancelled) => Err(StopReason::Stopped),
+            Err(ModelError::RateLimited { retry_after }) => Err(StopReason::RateLimited(
+                retry_after.map(|wait| wait.as_secs()),
+            )),
             Err(error) => Err(StopReason::ModelError(error.to_string())),
         }
     }

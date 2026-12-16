@@ -1,7 +1,9 @@
+import { Button, SegmentedControl, TextField } from "@radix-ui/themes";
+import { Form } from "radix-ui";
 import { type FormEvent, useState } from "react";
 import type { Mode } from "../lib/api";
 
-interface Props {
+interface CommandBarProps {
   running: boolean;
   mode: Mode;
   onModeChange: (mode: Mode) => void;
@@ -9,44 +11,59 @@ interface Props {
   onStop: () => void;
 }
 
+/** The modes the user can pick, in the order they are shown. */
+const MODE_OPTIONS: readonly { value: Mode; label: string }[] = [
+  { value: "dry-run", label: "Dry run (safe)" },
+  { value: "drive", label: "Drive (acts for real)" },
+  { value: "guide", label: "Guide" },
+];
+
 /** Where the user types a goal, picks a mode, and starts or stops a run. */
-export function CommandBar({ running, mode, onModeChange, onRun, onStop }: Props) {
+export function CommandBar({ running, mode, onModeChange, onRun, onStop }: CommandBarProps) {
   const [goal, setGoal] = useState("");
 
-  function submit(event: FormEvent) {
+  function submitGoal(event: FormEvent) {
     event.preventDefault();
     const trimmed = goal.trim();
     if (trimmed && !running) onRun(trimmed);
   }
 
+  /** The mode cannot change mid-run, and an empty value means the chosen mode was clicked again. */
+  function changeModeFromValue(value: string) {
+    const chosen = MODE_OPTIONS.find((option) => option.value === value);
+    if (chosen && !running) onModeChange(chosen.value);
+  }
+
   return (
-    <form className="command-bar" onSubmit={submit}>
-      <input
-        aria-label="What should BlueDive do?"
-        placeholder="What should BlueDive do?"
-        value={goal}
-        disabled={running}
-        onChange={(e) => setGoal(e.target.value)}
-      />
-      <select
-        aria-label="Mode"
-        value={mode}
-        disabled={running}
-        onChange={(e) => onModeChange(e.target.value as Mode)}
-      >
-        <option value="dry-run">Dry run (safe)</option>
-        <option value="drive">Drive (acts for real)</option>
-        <option value="guide">Guide</option>
-      </select>
+    <Form.Root onSubmit={submitGoal} style={{ display: "flex", gap: "var(--space-2)" }}>
+      <Form.Field name="goal" style={{ flex: 1, display: "flex" }}>
+        <Form.Control asChild>
+          <TextField.Root
+            style={{ flex: 1 }}
+            aria-label="What should BlueDive do?"
+            placeholder="What should BlueDive do?"
+            value={goal}
+            disabled={running}
+            onChange={(event) => setGoal(event.target.value)}
+          />
+        </Form.Control>
+      </Form.Field>
+      <SegmentedControl.Root aria-label="Mode" value={mode} onValueChange={changeModeFromValue}>
+        {MODE_OPTIONS.map(({ value, label }) => (
+          <SegmentedControl.Item key={value} value={value}>
+            {label}
+          </SegmentedControl.Item>
+        ))}
+      </SegmentedControl.Root>
       {running ? (
-        <button type="button" className="danger" onClick={onStop}>
+        <Button color="red" onClick={onStop}>
           Stop
-        </button>
+        </Button>
       ) : (
-        <button type="submit" disabled={!goal.trim()}>
-          Run
-        </button>
+        <Form.Submit asChild>
+          <Button disabled={!goal.trim()}>Run</Button>
+        </Form.Submit>
       )}
-    </form>
+    </Form.Root>
   );
 }
