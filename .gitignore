@@ -24,3 +24,13 @@ dist-ssr
 *.sw?
 
 docs
+# secrets
+.env
+.env.*
+
+# throwaway Phase 0 probe output
+phase0/target
+phase0/out
+
+# executing-plans scratch
+.superpowers/

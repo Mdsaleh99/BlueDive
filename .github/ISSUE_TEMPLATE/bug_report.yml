@@ -1,0 +1,60 @@
+name: Bug report
+description: Something is not working as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Never paste API keys or screenshots that show private information.**
+        For security problems, do not use this form; see SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start BlueDive in dry-run mode
+        2. Enter the goal "..."
+        3. See the problem
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: BlueDive version
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 23H2
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Display setup
+      description: Number of monitors and scaling (for example 2 monitors, 150%)
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options: [dry-run, drive, guide]
+  - type: input
+    id: model
+    attributes:
+      label: Model used
+      placeholder: gemini-3.5-flash
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste relevant log lines. Remove anything private.
+      render: shell
