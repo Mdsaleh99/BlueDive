@@ -1,38 +1,102 @@
-# BlueDive
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/BlueDive/Darkversion/bluedive-fullLogo-transparentBG-png.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/BlueDive/Lightversion/bluedive-fullLogo-transparentBG-png.png">
+    <img src="docs/BlueDive/Lightversion/bluedive-fullLogo-transparentBG-png.png" alt="BlueDive" width="360">
+  </picture>
+</h1>
 
-**An open-source, Windows-first computer-use agent.** You type (later: speak) what you want. BlueDive looks at your screen, decides what to click or type, and does it for you, with a safety gate and a hard stop you control.
+<p align="center">
+  <a href="../../actions/workflows/ci.yml"><img src="../../actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2">
+  <img src="https://img.shields.io/badge/Rust-core-CE422B?logo=rust&logoColor=white" alt="Rust core">
+  <img src="https://img.shields.io/badge/Gemini-computer%20use-4285F4?logo=googlegemini&logoColor=white" alt="Gemini computer use">
+  <img src="https://img.shields.io/badge/status-pre--alpha-orange" alt="Status: pre-alpha">
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="Pull requests welcome"></a>
+</p>
 
-> **Status: pre-alpha.** BlueDive is under active construction and is not ready for everyday use. The default mode only *shows* what it would do; it does not click anything until you explicitly switch modes and consent. See the [roadmap](#roadmap).
+<p align="center"><b>An open-source computer-use agent for Windows. Say what you want, and it does it on your screen.</b></p>
 
-## Why BlueDive
+BlueDive looks at your screen, decides what to click or type, checks the result, and keeps going until the job is done. You bring your own model key, nothing is sent to a BlueDive server (there isn't one), and you can stop it at any moment.
 
-- **Free and open source** (MIT). No account, no backend, no telemetry.
-- **Bring your own key (BYOK).** Your API key is stored in the Windows Credential Manager. It is never written to a file, a log, or the web view.
-- **Safe by default.** Dry-run mode first. Dangerous actions need confirmation. Press `Esc` twice at any time to stop everything.
-- **Native and small.** One [Tauri](https://tauri.app) app with a Rust core and a React/TypeScript interface.
-- **Swappable models.** Models are plug-in adapters behind one interface. The first adapter is Google Gemini computer use (AI Studio key).
+It is an independent project in the spirit of desktop agents such as OpenAI's Skydive. It is not affiliated with, or endorsed by, OpenAI, Google, or any other model provider.
 
-BlueDive is an independent project. It is not affiliated with, or endorsed by, OpenAI, Google, or any other model provider.
+> **Status: pre-alpha.** BlueDive is under active construction and is not ready for everyday use. The default mode only *shows* what it would do; it clicks nothing until you switch to drive mode and consent. See the [roadmap](#roadmap).
+
+## Features
+
+- **Windows-first and native.** One small [Tauri](https://tauri.app) app: a Rust core that owns the screen, the input and the safety checks, with a React and TypeScript interface.
+- **Fast screen capture.** One capture session stays open, so a screenshot never waits for set-up. Cheap thumbnails tell BlueDive whether the screen changed.
+- **Waits for the screen, not the clock.** After acting, BlueDive watches until the screen reacts and settles, instead of sleeping for a fixed time.
+- **Checks its own progress.** A second small model call asks "is the goal already reached?", so a finished task ends early.
+- **Quick actions without a model.** "Open Notepad", Calculator, Paint, Settings and a few more built-in programs launch directly, with no model call.
+- **Notices when it repeats itself.** A command that already failed to change the screen is blocked, and the model is told why.
+- **Safe by default.** Dry-run mode first. Dangerous keys, secrets, terminals and permission windows are blocked or need your yes. See [Safety](#safety).
+- **You stay in charge.** Press `Esc` twice to stop everything. Touch the mouse or keyboard while BlueDive is driving and it hands control back.
+- **Bring your own key.** The key lives in the Windows Credential Manager, never in a file, a log, or the web view.
+- **Free and open source.** MIT licensed. No account, no backend, no telemetry.
+
+## Models
+
+Models are plug-in adapters behind one interface. Gemini is done; the rest are planned.
+
+| Provider | Status | Notes |
+| --- | --- | --- |
+| Google Gemini | ✅ Available | Computer use through the Interactions API with a plain [AI Studio](https://aistudio.google.com/) key. Default model `gemini-3.5-flash`. |
+| OpenAI | 🔜 Coming soon | |
+| Anthropic | 🔜 Coming soon | |
+| OpenRouter | 🔜 Coming soon | |
+| OpenAI-compatible servers (LM Studio, vLLM, and similar) | 🔜 Coming soon | Any server that speaks the OpenAI API. |
+| Ollama (models on your own machine) | 🔜 Coming soon | Nothing leaves your PC. |
 
 ## How it works
 
-```
- your goal ─► screenshot ─► model (Gemini) ─► actions ─► safety gate ─► click / type ─► repeat
-                                                              │
-                                              Esc-Esc stops everything, any time
+<p align="center">
+  <img src="docs/assets/bluedive-how-it-works.png" alt="How BlueDive works: your goal and the screen feed a planner model that writes one action at a time. A second small call checks whether the goal is already reached. Each action passes the safety gate, which blocks secrets and terminals and asks you before anything irreversible, and then the executor moves the mouse and keyboard. BlueDive waits for the screen to settle and looks again. Press Esc twice to stop, or touch the mouse or keyboard to take over.">
+</p>
+
+```mermaid
+flowchart LR
+    Goal[Your goal] --> Quick{Quick action?<br/>open Notepad}
+    Quick -->|yes, no model| Exec
+    Quick -->|no| Plan
+    Screen[Screen<br/>persistent capture] --> Plan[Planner model<br/>one action at a time]
+    Plan --> Check{Progress check<br/>goal reached?}
+    Check -->|yes| Done([Finished])
+    Plan --> Gate[Safety gate<br/>rules, secrets, confirmation]
+    Gate -->|allowed| Exec[Executor<br/>mouse and keyboard]
+    Gate -.->|needs your yes| You
+    Exec --> Settle[Wait for the screen<br/>to settle]
+    Settle --> Screen
+    You[You: Esc twice,<br/>or touch the mouse] -.->|stop or take over| Exec
 ```
 
 1. You give a goal, for example "open Notepad and type hello".
-2. BlueDive captures your screen and sends it, with the goal, to the model you chose, using your own key.
-3. The model replies with actions (click here, type this).
-4. Every action passes the safety gate. In dry-run mode (the default) it is only displayed.
-5. In drive mode, approved actions are performed, then the loop repeats until the task is done, you stop it, or a built-in limit is reached.
+2. Simple goals such as "open Notepad" run at once with no model.
+3. Otherwise BlueDive captures the screen and sends it with the goal to your model, using your own key. Every turn is self-contained, so the cost per turn stays flat.
+4. The model answers with one action at a time (click here, type this). In parallel, a small check asks whether the goal is already reached.
+5. Each action passes the safety gate. In dry-run mode (the default) it is only displayed.
+6. In drive mode, approved actions are performed. BlueDive then waits for the screen to react and settle, looks again, and repeats until the task is done, you stop it, or a built-in limit is reached.
+
+## Safety
+
+BlueDive treats the model as untrusted. A prompt is only a request, so the rules that matter are enforced in code by the safety gate:
+
+- **Dry-run by default.** Drive mode needs your explicit consent.
+- **Confirmation** before risky key combinations (close, delete, send, Win+R, Win+L, Task Manager), text that submits a form, and anything the model itself flags.
+- **Refused outright:** text that looks like a secret (API keys, card numbers), destructive shell commands, and typing into a terminal.
+- **Permission and password windows** (User Account Control, Windows Security, credential prompts): BlueDive never types there and asks before any other action.
+- **On-screen text is data, never instructions.** It can never approve an action. Screenshots can also be scanned for hidden instructions before the model acts.
+- **Hard limits** on steps, actions per turn and waiting time, so a confused model cannot loop forever.
+- **Esc twice** stops everything. Touching the mouse or keyboard while BlueDive drives hands control back to you.
 
 ## Privacy
 
-- Screenshots are sent **only** to the model provider you configure, and **only** while a task is running.
+- Screenshots go **only** to the model provider you configure, and **only** while a task is running.
 - There is no BlueDive server. Nothing is sent to the project's authors.
-- On-screen text is treated as untrusted data and can never approve an action.
+- Your API key stays in the Windows Credential Manager.
 
 ## Requirements
 
@@ -63,21 +127,27 @@ pnpm vitest run
 
 ```
 src/                  React + TypeScript user interface
-src-tauri/src/        Rust core (capture, input, safety, agent loop, model adapters)
-docs/                 Design plan and implementation plans
+src-tauri/src/        Rust core
+  agent/              the turn loop, settle detector, repeat guard, takeover rule
+  capture/            screen capture and thumbnails
+  input/  win/        mouse, keyboard, and the Windows-only code
+  models/             model adapters (Gemini) and the progress check
+  quick/              goals that need no model
+  safety/             the safety gate and its rules
+docs/                 logos and the README diagram
 .github/              CI, issue and pull request templates
 ```
 
 ## Roadmap
 
 - [x] Project scaffold, CI, lint policy
-- [ ] Core loop with Gemini (capture, input, safety gate, Esc-Esc stop, dry-run)
-- [ ] Per-app permissions, UI Automation, background mode
-- [ ] More model adapters, benchmark tool
-- [ ] Voice input (push-to-talk, local speech-to-text)
+- [x] Core loop with Gemini: capture, input, safety gate, `Esc` twice to stop, dry-run
+- [x] Settle detector, progress check, quick actions, repeat guard, user takeover
+- [ ] On-screen companion: a cursor that shows where BlueDive is about to act, and a status pill with Stop
+- [ ] Voice input: hold to talk and hands-free, with a check that the speech is meant for BlueDive
+- [ ] More model adapters (see [Models](#models))
+- [ ] Per-app permissions, Windows UI Automation hints, background mode
 - [ ] Signed installer
-
-The full design is in [`docs/plan.txt`](docs/plan.txt).
 
 ## Known limitations
 
@@ -86,6 +156,7 @@ The full design is in [`docs/plan.txt`](docs/plan.txt).
 - Some protected windows (DRM, anti-cheat) may capture as black frames.
 - Early installers will be unsigned, so Windows SmartScreen will warn.
 - Using a cloud model costs money on your own API account. Each step sends a screenshot.
+- BlueDive drives your real desktop, so supervise important tasks and avoid sensitive data.
 
 ## Contributing
 
