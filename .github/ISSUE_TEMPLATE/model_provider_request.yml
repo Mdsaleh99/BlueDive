@@ -1,0 +1,44 @@
+name: Model provider request
+description: Ask for support for another AI model or provider
+labels: ["enhancement", "model-provider"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        BlueDive can drive your screen with Google Gemini today. OpenAI, Anthropic, OpenRouter,
+        OpenAI-compatible servers and Ollama are planned. Use this form to say which one you need
+        most, or to suggest another.
+        **Never paste API keys.**
+  - type: input
+    id: provider
+    attributes:
+      label: Provider or model
+      description: The service or the exact model name, for example "OpenAI gpt-..." or "Ollama with a local vision model".
+    validations:
+      required: true
+  - type: dropdown
+    id: computer-use
+    attributes:
+      label: Does the model have a documented computer-use or vision-and-tools API?
+      options:
+        - Yes, it has a computer-use API
+        - It reads screenshots and can call tools, but has no computer-use API
+        - I am not sure
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Link to the official API documentation
+      placeholder: https://
+  - type: textarea
+    id: why
+    attributes:
+      label: Why do you need it?
+      description: For example cost, privacy (a model on your own PC), speed, or the account you already have.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to help build this adapter.
