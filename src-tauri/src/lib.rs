@@ -1,19 +1,116 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+//! BlueDive core.
+//!
+//! A Windows computer-use agent: it looks at your screen, asks an AI model what to do, checks
+//! every action with a safety gate, and then clicks and types for you. See `docs/plan.txt` for
+//! the design and `CONTRIBUTING.md` for how to work on it.
+//!
+//! Module map:
+//!
+//! | Module      | Responsibility                                               |
+//! |-------------|--------------------------------------------------------------|
+//! | `commands`  | The one-line command language the whole app speaks           |
+//! | `geometry`  | Model grid coordinates to screen pixels                      |
+//! | `safety`    | The gate every action must pass                              |
+//! | `models`    | AI model adapters (Gemini first)                             |
+//! | `capture`   | Screenshots                                                  |
+//! | `input`     | Mouse and keyboard                                           |
+//! | `agent`     | The turn loop with hard limits                               |
+//! | `hooks`     | Esc-twice emergency stop                                     |
+//! | `secrets`   | API keys in the Windows Credential Manager                   |
+//! | `session`   | Tauri commands and shared state for the interface            |
+//! | `win`       | The only place with `unsafe` (raw Windows API calls)         |
+
+mod agent;
+mod capture;
+mod commands;
+mod error;
+mod geometry;
+mod hooks;
+mod input;
+mod models;
+mod safety;
+mod secrets;
+mod session;
+mod win;
+
+#[cfg(test)]
+mod testing;
+
+use secrets::KeyringStore;
+use session::AppState;
+use std::sync::Arc;
+use tauri::Manager;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use win::hook::EscWatcher;
+
+/// Shows or hides the main window. Bound to a global hotkey.
+const TOGGLE_SHORTCUT: &str = "Ctrl+Alt+Space";
+
+/// Keeps the Esc-twice watcher alive for the lifetime of the app; dropping it removes the hook.
+struct EscGuard(#[allow(dead_code)] EscWatcher);
+
+fn toggle_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if window.is_visible().unwrap_or(false) {
+        let _ = window.hide();
+    } else {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Logging goes to the terminal. Secrets are never logged anywhere in the app.
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .try_init();
+
     tauri::Builder::default()
-        .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {
-            // A second launch just exits; focusing the existing window is added with the UI (Task 11).
+        // A second launch just brings the existing window forward.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            focus_main_window(app)
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .setup(|app| {
+            let state = AppState::new(Arc::new(KeyringStore));
+
+            // Esc pressed twice stops the current run, whatever else is happening.
+            match EscWatcher::start(state.canceller()) {
+                Ok(watcher) => {
+                    app.manage(EscGuard(watcher));
+                }
+                Err(error) => tracing::warn!(%error, "Esc-twice stop is unavailable"),
+            }
+            app.manage(state);
+
+            app.global_shortcut()
+                .on_shortcut(TOGGLE_SHORTCUT, |app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        toggle_main_window(app);
+                    }
+                })?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            session::start_run,
+            session::stop_run,
+            session::answer_confirm,
+            session::save_key,
+            session::has_key,
+            session::delete_key,
+        ])
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .expect("error while running the BlueDive application");
 }
