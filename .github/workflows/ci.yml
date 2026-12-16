@@ -28,9 +28,12 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # The cargo-deny GitHub action is a Docker container action, which Windows runners cannot run.
+      - uses: taiki-e/install-action@v2
         with:
-          manifest-path: src-tauri/Cargo.toml
+          tool: cargo-deny
+      - name: Dependency policy (advisories, licenses, sources)
+        run: cargo deny --manifest-path src-tauri/Cargo.toml --all-features check
       - name: TypeScript
         run: pnpm tsc --noEmit
       - name: Frontend tests
