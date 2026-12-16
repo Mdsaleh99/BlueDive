@@ -1,5 +1,5 @@
+import { Callout, Container, Flex, Heading, Text } from "@radix-ui/themes";
 import { useState } from "react";
-import "./App.css";
 import { ActionLog } from "./components/ActionLog";
 import { CommandBar } from "./components/CommandBar";
 import { ConfirmPrompt } from "./components/ConfirmPrompt";
@@ -25,38 +25,44 @@ export default function App() {
   }
 
   return (
-    <main className="app">
-      <header>
-        <h1>BlueDive</h1>
-        <p className="muted">Tell it what to do. It looks at your screen and does it. Esc twice stops it.</p>
-      </header>
+    <Container asChild size="2" p="4">
+      <main>
+        <Flex direction="column" gap="3">
+          <header>
+            <Heading size="6">BlueDive</Heading>
+            <Text as="p" size="2" color="gray">
+              Tell it what to do. It looks at your screen and does it. Esc twice stops it.
+            </Text>
+          </header>
 
-      <CommandBar
-        running={run.running}
-        mode={mode}
-        onModeChange={chooseMode}
-        onRun={(goal) => void run.start(goal, mode)}
-        onStop={run.stop}
-      />
-      {run.error && (
-        <p role="alert" className="error">
-          {run.error}
-        </p>
-      )}
-      <ActionLog entries={run.entries} />
-      <Settings api={tauriApi} />
+          <CommandBar
+            running={run.running}
+            mode={mode}
+            onModeChange={chooseMode}
+            onRun={(goal) => void run.start(goal, mode)}
+            onStop={run.stop}
+          />
+          {run.error && (
+            <Callout.Root color="red" role="alert">
+              <Callout.Text>{run.error}</Callout.Text>
+            </Callout.Root>
+          )}
+          <ActionLog entries={run.entries} />
+          <Settings api={tauriApi} />
+        </Flex>
 
-      {askingConsent && (
-        <ConsentDialog
-          onAccept={() => {
-            setDriveConsented(true);
-            setMode("drive");
-            setAskingConsent(false);
-          }}
-          onCancel={() => setAskingConsent(false)}
-        />
-      )}
-      {run.confirm && <ConfirmPrompt request={run.confirm} onAnswer={run.answer} />}
-    </main>
+        {askingConsent && (
+          <ConsentDialog
+            onAccept={() => {
+              setDriveConsented(true);
+              setMode("drive");
+              setAskingConsent(false);
+            }}
+            onCancel={() => setAskingConsent(false)}
+          />
+        )}
+        {run.confirm && <ConfirmPrompt request={run.confirm} onAnswer={run.answer} />}
+      </main>
+    </Container>
   );
 }

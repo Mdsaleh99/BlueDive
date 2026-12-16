@@ -1,0 +1,53 @@
+/*
+ * Design tokens for the status overlay ("the Dock"): every colour, radius, size and timing the
+ * Dock uses lives in this one file, so the look can be changed in one place.
+ *
+ * The palette comes from the BlueDive logo: sky blue and deep teal. The surface is the logo's
+ * teal, darkened. Colour is reserved for meaning and appears only on the state word: sky while
+ * BlueDive is active, amber while it waits for the user, rose for trouble, green for success.
+ */
+
+:root {
+  /* Colour. The Dock is always dark. */
+  --dock-color-accent: #75d2f5;
+  --dock-color-deep: #063b50;
+  --dock-color-hold: #f5b83d;
+  --dock-color-error: #f0587a;
+  --dock-color-done: #3dd6a0;
+  --dock-color-ink: #eaf4f9;
+  --dock-color-ink-muted: #86a1b0;
+  --dock-color-surface: #0a1d28;
+  /* The goal field is the logo cursor's colour, a step lighter than the bar around it. */
+  --dock-color-input: var(--dock-color-deep);
+  /* Neutral on purpose: the logo's teal is already blue, so text on it carries no blue tint. */
+  --dock-color-input-ink: #ffffff;
+  --dock-color-input-placeholder: #a8b0b4;
+  --dock-color-hairline: rgb(255 255 255 / 9%);
+
+  /* Shape and size. */
+  --dock-size-logo: 52px;
+  --dock-size-pill-height: 40px;
+  --dock-radius-pill: 14px;
+
+  /* Depth: one soft shadow. The hairline does the rest. */
+  --dock-shadow-pill: 0 8px 24px rgb(2 14 21 / 45%);
+
+  /* Type. The system font keeps the Dock looking like part of Windows. */
+  --dock-font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --dock-font-size: 13px;
+
+  /* Timing. */
+  --dock-duration-fast: 140ms;
+  --dock-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Increase Contrast and forced colours: a solid surface and a stronger edge. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root {
+    --dock-color-surface: Canvas;
+    --dock-color-input: Field;
+    --dock-color-input-ink: FieldText;
+    --dock-color-input-placeholder: GrayText;
+    --dock-color-hairline: CanvasText;
+  }
+}

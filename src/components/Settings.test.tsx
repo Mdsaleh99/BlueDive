@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Api } from "../lib/api";
+import { renderWithTheme as render } from "../test-utils";
 import { Settings } from "./Settings";
 
 function fakeApi(hasKey: boolean): Api {

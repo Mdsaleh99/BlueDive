@@ -69,6 +69,10 @@ function describeStop(reason: Extract<RunEvent, { type: "finished" }>["reason"])
       return "Stopped: reached the step limit.";
     case "stuck":
       return "Stopped: the screen stopped changing.";
+    case "rateLimited":
+      return reason.detail === null
+        ? "Stopped: the API key's request limit was reached. Try again later."
+        : `Stopped: the API key's request limit was reached. Try again in about ${reason.detail} s.`;
     case "modelError":
       return `The AI model failed: ${reason.detail}`;
     case "captureError":

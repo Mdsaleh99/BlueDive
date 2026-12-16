@@ -23,6 +23,6 @@ mod settle;
 mod takeover;
 mod turn;
 
-pub use events::{Confirmer, Event};
+pub use events::{Confirmer, Event, StopReason};
 pub use run::{Agent, AgentParts};
 pub use takeover::Takeover;

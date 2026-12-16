@@ -17,6 +17,7 @@
 //! | `quick`     | Goals that need no model ("open Notepad")                    |
 //! | `agent`     | The turn loop with hard limits                               |
 //! | `hooks`     | Esc-twice stop and "the user took over" detection            |
+//! | `overlay`   | The Dock: animated logo and status pill on top of the screen |
 //! | `secrets`   | API keys in the Windows Credential Manager                   |
 //! | `session`   | Tauri commands and shared state for the interface            |
 //! | `win`       | The only place with `unsafe` (raw Windows API calls)         |
@@ -29,6 +30,7 @@ mod geometry;
 mod hooks;
 mod input;
 mod models;
+mod overlay;
 mod quick;
 mod safety;
 mod secrets;
@@ -39,6 +41,7 @@ mod win;
 mod testing;
 
 use capture::DxgiCapture;
+use overlay::OverlayWindow;
 use quick::WindowsLauncher;
 use secrets::KeyringStore;
 use session::AppState;
@@ -47,22 +50,34 @@ use tauri::Manager;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use win::hook::InputWatcher;
 
-/// Shows or hides the main window. Bound to a global hotkey.
+/// Summons the Dock, or, if it is already showing, stops the current run and hides it.
 const TOGGLE_SHORTCUT: &str = "Ctrl+Alt+Space";
 
 /// Keeps the input watcher alive for the lifetime of the app; dropping it removes the hooks.
 struct InputGuard(#[allow(dead_code)] InputWatcher);
 
-fn toggle_main_window(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
+/// The Dock's hotkey. While a run is going it does exactly what the Stop button does and leaves
+/// the Dock showing "Stopped". With nothing running it hides the Dock if it is showing, or
+/// shows it ready for a goal. The same key starts and ends a session, so the user never has to
+/// remember two.
+fn toggle_dock(app: &tauri::AppHandle) {
+    if app.state::<AppState>().stop_current_run() {
         return;
-    };
-    if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
-    } else {
-        let _ = window.show();
-        let _ = window.set_focus();
     }
+    let dock = OverlayWindow::new(app.clone());
+    if dock.is_visible() {
+        if let Err(error) = dock.conceal() {
+            tracing::warn!(%error, "could not hide the overlay");
+        }
+    } else if let Err(error) = dock.summon() {
+        tracing::warn!(%error, "could not show the overlay");
+    }
+}
+
+/// Opens the dashboard: the main window, which holds settings and, later, history.
+#[tauri::command]
+fn open_dashboard(app: tauri::AppHandle) {
+    focus_main_window(&app);
 }
 
 fn focus_main_window(app: &tauri::AppHandle) {
@@ -107,9 +122,14 @@ pub fn run() {
             app.global_shortcut()
                 .on_shortcut(TOGGLE_SHORTCUT, |app, _shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        toggle_main_window(app);
+                        toggle_dock(app);
                     }
                 })?;
+
+            // The Dock is the front door, so it is there from the start.
+            if let Err(error) = OverlayWindow::new(app.handle().clone()).summon() {
+                tracing::warn!(%error, "could not show the overlay");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -119,6 +139,8 @@ pub fn run() {
             session::save_key,
             session::has_key,
             session::delete_key,
+            overlay::hide_overlay,
+            open_dashboard,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the BlueDive application");

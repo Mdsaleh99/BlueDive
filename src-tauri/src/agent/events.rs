@@ -30,6 +30,9 @@ pub enum StopReason {
     MaxSteps,
     /// The same action kept failing to change the screen.
     Stuck,
+    /// The API key hit its request limit. The number is how many seconds Google says to wait,
+    /// when it says.
+    RateLimited(Option<u64>),
     ModelError(String),
     CaptureError(String),
     InputError(String),
