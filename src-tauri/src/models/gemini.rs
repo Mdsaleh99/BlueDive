@@ -583,6 +583,41 @@ mod tests {
         assert_eq!(body["input"][0]["result"][1]["data"], "BBBB");
     }
 
+    /// Calls the real Gemini API to confirm the wire format in this file still matches what
+    /// Google serves. Skipped by default (it needs a key and costs a little). Run it with:
+    /// `GEMINI_API_KEY=... cargo test live_gemini -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "calls the real Gemini API and needs GEMINI_API_KEY"]
+    async fn live_gemini_answers_with_a_usable_action() {
+        use crate::capture::Frame;
+        use crate::models::TurnRequest;
+
+        let key = std::env::var("GEMINI_API_KEY").expect("set GEMINI_API_KEY to run this test");
+        let model = std::env::var("GEMINI_MODEL").unwrap_or_else(|_| "gemini-3.5-flash".into());
+        let planner = GeminiPlanner::new(
+            SecretString::from(key),
+            Url::parse(GeminiPlanner::DEFAULT_BASE_URL).unwrap(),
+            model,
+        )
+        .unwrap();
+        // A plain grey 1280x800 "screen": enough to prove the request and response shapes work.
+        let frame = Frame::from_rgba(vec![128; 1280 * 800 * 4], 1280, 800, (0, 0)).unwrap();
+        let request = TurnRequest {
+            goal: "Click the centre of the screen.",
+            frame: &frame,
+        };
+
+        let response = planner
+            .next_turn(&request, &CancellationToken::new())
+            .await
+            .unwrap();
+        println!("commands: {:?}", response.commands);
+        assert!(
+            !response.commands.is_empty(),
+            "the model returned no commands"
+        );
+    }
+
     #[test]
     fn debug_output_never_contains_the_key() {
         let planner = GeminiPlanner::new(

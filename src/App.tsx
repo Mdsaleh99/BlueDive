@@ -1,51 +1,62 @@
 import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
+import { ActionLog } from "./components/ActionLog";
+import { CommandBar } from "./components/CommandBar";
+import { ConfirmPrompt } from "./components/ConfirmPrompt";
+import { ConsentDialog } from "./components/ConsentDialog";
+import { Settings } from "./components/Settings";
+import { useRun } from "./hooks/useRun";
+import { type Mode, tauriApi } from "./lib/api";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+/** The whole window: command bar, action log, and settings. */
+export default function App() {
+  const run = useRun(tauriApi);
+  const [mode, setMode] = useState<Mode>("dry-run");
+  const [driveConsented, setDriveConsented] = useState(false);
+  const [askingConsent, setAskingConsent] = useState(false);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+  /** Drive mode needs explicit consent once per session. */
+  function chooseMode(next: Mode) {
+    if (next === "drive" && !driveConsented) {
+      setAskingConsent(true);
+    } else {
+      setMode(next);
+    }
   }
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
+    <main className="app">
+      <header>
+        <h1>BlueDive</h1>
+        <p className="muted">Tell it what to do. It looks at your screen and does it. Esc twice stops it.</p>
+      </header>
 
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
+      <CommandBar
+        running={run.running}
+        mode={mode}
+        onModeChange={chooseMode}
+        onRun={(goal) => void run.start(goal, mode)}
+        onStop={run.stop}
+      />
+      {run.error && (
+        <p role="alert" className="error">
+          {run.error}
+        </p>
+      )}
+      <ActionLog entries={run.entries} />
+      <Settings api={tauriApi} />
 
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
+      {askingConsent && (
+        <ConsentDialog
+          onAccept={() => {
+            setDriveConsented(true);
+            setMode("drive");
+            setAskingConsent(false);
+          }}
+          onCancel={() => setAskingConsent(false)}
         />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
+      )}
+      {run.confirm && <ConfirmPrompt request={run.confirm} onAnswer={run.answer} />}
     </main>
   );
 }
-
-export default App;
