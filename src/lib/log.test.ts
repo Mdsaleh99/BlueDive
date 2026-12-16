@@ -28,12 +28,15 @@ describe("describeEvent", () => {
       firstActionMs: 3700,
       planMs: 5700,
       actMs: 120,
+      settleMs: 240,
     });
-    expect(line).toBe("Time: see 42 ms · first action 3.7 s · model done 5.7 s · acting 120 ms");
+    expect(line).toBe(
+      "Time: see 42 ms · first action 3.7 s · model done 5.7 s · acting 120 ms · settle 240 ms",
+    );
   });
 
   it("says so when a turn produced no action", () => {
-    const line = describeEvent({ type: "timing", step: 2, seeMs: 10, firstActionMs: null, planMs: 900, actMs: 0 });
+    const line = describeEvent({ type: "timing", step: 2, seeMs: 10, firstActionMs: null, planMs: 900, actMs: 0, settleMs: 0 });
     expect(line).toContain("no action");
   });
 

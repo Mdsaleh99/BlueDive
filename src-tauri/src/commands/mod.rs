@@ -29,7 +29,7 @@ use std::fmt;
 pub use keys::canonical_key;
 pub use parse::{ParseError, parse_line};
 
-/// Longest text a single `type`, `say` or `done` command may carry (in bytes).
+/// Longest text a single `type`, `say`, `ask` or `done` command may carry (in bytes).
 pub const MAX_TEXT_LEN: usize = 2_000;
 /// Longest pause a single `wait` command may request.
 pub const MAX_WAIT_MS: u32 = 10_000;
@@ -100,6 +100,9 @@ pub enum Command {
     Say { text: String },
     /// The task is finished.
     Done { summary: String },
+    /// Stop and ask the user a question: the model is unsure, blocked, or about to do something
+    /// that needs the user's decision. Never touches the computer.
+    Ask { question: String },
 }
 
 impl Command {
@@ -113,6 +116,18 @@ impl Command {
                 | Command::Press { .. }
                 | Command::Drag { .. }
                 | Command::Scroll { .. }
+        )
+    }
+}
+
+impl Command {
+    /// True for commands whose effect depends on *where* on the screen they happen. If the
+    /// screen has changed since the model chose the position, such a command may hit the wrong
+    /// thing.
+    pub fn targets_screen_position(&self) -> bool {
+        matches!(
+            self,
+            Command::Click { .. } | Command::Drag { .. } | Command::Scroll { .. }
         )
     }
 }
@@ -175,6 +190,7 @@ impl fmt::Display for Command {
             Command::Wait { ms } => write!(f, "wait {ms}"),
             Command::Say { text } => write!(f, "say {}", quote(text)),
             Command::Done { summary } => write!(f, "done {}", quote(summary)),
+            Command::Ask { question } => write!(f, "ask {}", quote(question)),
         }
     }
 }
@@ -200,6 +216,27 @@ mod tests {
                 summary: String::new()
             }
             .is_action()
+        );
+    }
+
+    #[test]
+    fn only_pointer_commands_depend_on_screen_position() {
+        let at = Point::new(1, 1).unwrap();
+        assert!(
+            Command::Click {
+                at,
+                button: Button::Left,
+                count: 1
+            }
+            .targets_screen_position()
+        );
+        assert!(Command::Drag { from: at, to: at }.targets_screen_position());
+        assert!(!Command::Type { text: "a".into() }.targets_screen_position());
+        assert!(
+            !Command::Press {
+                keys: vec!["enter".into()]
+            }
+            .targets_screen_position()
         );
     }
 

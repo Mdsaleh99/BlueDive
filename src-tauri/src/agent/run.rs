@@ -1,178 +1,143 @@
-//! The turn loop. See the parent module for the big picture.
+//! The run loop. See the parent module for the big picture.
+//!
+//! One run is: (maybe a quick action) then up to [`MAX_STEPS`] turns of
+//! *see -> plan and act -> watch the screen settle*. Between turns the loop carries a small
+//! amount of memory ([`RunMemory`]): what was really performed and what the model could not
+//! have noticed itself.
 
-use super::limits::{
-    CONFIRM_TIMEOUT, FINAL_EVENT_TIMEOUT, MAX_COMMANDS_PER_TURN, MAX_STEPS, MODEL_TIMEOUT,
-    PLAN_CHANNEL_CAPACITY, SETTLE_WAIT,
-};
-use super::stuck::StuckDetector;
-use crate::capture::{Capture, Frame};
-use crate::commands::Command;
+use super::events::{Confirmer, Event, StopReason, emit, millis};
+use super::limits::{FINAL_EVENT_TIMEOUT, MAX_ACTION_HISTORY, MAX_CONSECUTIVE_REPLANS, MAX_STEPS};
+use super::repeat_guard::RepeatGuard;
+use super::settle::{ScreenReaction, SettleTiming, wait_for_settle};
+use super::takeover::Takeover;
+use super::turn::{TurnSetup, TurnSummary};
+use crate::capture::Capture;
 use crate::input::Input;
-use crate::models::{ModelError, PlanStep, Planner, TurnRequest};
-use crate::safety::{self, Ctx, Mode, Verdict};
-use async_trait::async_trait;
-use serde::Serialize;
+use crate::models::{Planner, ProgressJudge};
+use crate::quick::{self, AppLauncher, KnownApp, QuickAction};
+use crate::safety::{ForegroundWindow, Mode};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-/// Why a run ended. Sent to the interface as the final event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", content = "detail", rename_all = "camelCase")]
-pub enum StopReason {
-    /// The model said the task is finished.
-    Done(String),
-    /// Dry-run or guide mode: one planning turn was shown and nothing was performed.
-    DryRunComplete,
-    /// The user stopped the run (stop button or Esc twice).
-    Stopped,
-    /// The user said no to a confirmation, or did not answer in time.
-    Declined,
-    /// The step limit was reached.
-    MaxSteps,
-    /// The same action kept failing to change the screen.
-    Stuck,
-    ModelError(String),
-    CaptureError(String),
-    InputError(String),
-}
-
-/// Progress messages for the user interface. Commands are sent as their text form.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum Event {
-    Step {
-        n: u32,
-    },
-    Planned {
-        commands: Vec<String>,
-    },
-    /// Performed for real.
-    Executed {
-        command: String,
-    },
-    /// Dry-run or guide mode: this is what would have happened.
-    Simulated {
-        command: String,
-    },
-    /// Dry-run or guide mode: this is what would have needed approval.
-    WouldAsk {
-        command: String,
-        reason: String,
-    },
-    /// Waiting for the user's yes or no.
-    NeedsConfirm {
-        command: String,
-        reason: String,
-    },
-    /// Refused by the safety gate.
-    Denied {
-        command: String,
-        reason: String,
-    },
-    Say {
-        text: String,
-    },
-    /// Where the time of one turn went, in milliseconds.
-    Timing {
-        step: u32,
-        /// Capturing and encoding the screenshot.
-        see_ms: u64,
-        /// From sending the request until the first action arrived (upload plus thinking).
-        first_action_ms: Option<u64>,
-        /// Until the model had finished its whole answer.
-        plan_ms: u64,
-        /// Time spent performing actions.
-        act_ms: u64,
-    },
-    Finished {
-        reason: StopReason,
-    },
-}
-
-/// Asks the user for a yes or no. The real implementation shows a dialog.
-#[async_trait]
-pub trait Confirmer: Send + Sync {
-    /// Returns true only if the user explicitly approves. Must return promptly (with `false`)
-    /// when `cancel` fires.
-    async fn confirm(&self, command: &str, reason: &str, cancel: &CancellationToken) -> bool;
+/// The parts an [`Agent`] is built from. Every part is a trait object so tests can swap in
+/// fakes.
+pub struct AgentParts {
+    /// Decides what to do next.
+    pub planner: Arc<dyn Planner>,
+    /// Decides whether the goal is already reached.
+    pub judge: Arc<dyn ProgressJudge>,
+    /// Looks at the screen.
+    pub capture: Arc<dyn Capture>,
+    /// Moves the mouse and types.
+    pub input: Arc<dyn Input>,
+    /// Asks the user before risky actions.
+    pub confirmer: Arc<dyn Confirmer>,
+    /// Opens programs directly for quick actions.
+    pub launcher: Arc<dyn AppLauncher>,
+    /// Tells the safety gate which window an action will land in.
+    pub window: Arc<dyn ForegroundWindow>,
 }
 
 /// Runs goals. Cheap to share: all parts are behind `Arc`.
 pub struct Agent {
-    planner: Arc<dyn Planner>,
-    capture: Arc<dyn Capture>,
-    input: Arc<dyn Input>,
-    confirmer: Arc<dyn Confirmer>,
-    /// How long to wait after acting before looking at the screen again.
-    settle_wait: Duration,
+    pub(super) planner: Arc<dyn Planner>,
+    pub(super) judge: Arc<dyn ProgressJudge>,
+    pub(super) capture: Arc<dyn Capture>,
+    pub(super) input: Arc<dyn Input>,
+    pub(super) confirmer: Arc<dyn Confirmer>,
+    launcher: Arc<dyn AppLauncher>,
+    pub(super) window: Arc<dyn ForegroundWindow>,
+    /// How long to watch the screen after acting.
+    settle_timing: SettleTiming,
+    /// Set by the input hook when the user grabs the mouse or keyboard.
+    takeover: Takeover,
 }
 
-/// What happened during one turn.
+/// What the loop remembers from turn to turn.
 #[derive(Debug, Default)]
-struct TurnSummary {
-    /// Every command that was planned, in order (used to detect a stuck run).
-    lines: Vec<String>,
-    /// True if something that changes the screen was performed.
-    acted: bool,
-    /// True once the "too many actions" note was shown, so it is shown only once.
-    truncated: bool,
-    /// Time until the first step arrived.
-    first_step: Option<Duration>,
-    /// Time until the model finished its answer.
-    planning: Duration,
-    /// Time spent performing actions.
-    acting: Duration,
+struct RunMemory {
+    /// Actions really performed, oldest first, capped at [`MAX_ACTION_HISTORY`].
+    actions_taken: Vec<String>,
+    /// Observations for the model about the turn that just ended.
+    notes: Vec<String>,
+    /// Refuses to repeat a command that already changed nothing, and detects a stuck run.
+    guard: RepeatGuard,
+    /// How many turns in a row were thrown away because the screen changed under them.
+    consecutive_replans: u32,
+    /// How the screen reacted to the previous turn's actions, if it acted.
+    last_reaction: Option<ScreenReaction>,
 }
 
-/// Whole milliseconds, saturating instead of wrapping.
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+impl RunMemory {
+    /// Adds performed actions and forgets the oldest beyond [`MAX_ACTION_HISTORY`].
+    fn remember_actions(&mut self, performed: Vec<String>) {
+        self.actions_taken.extend(performed);
+        let excess = self.actions_taken.len().saturating_sub(MAX_ACTION_HISTORY);
+        self.actions_taken.drain(..excess);
+    }
+
+    /// Local pre-check for the progress check: it is only worth a model call if BlueDive has
+    /// acted, and the screen did not just ignore the last actions.
+    fn worth_checking_progress(&self) -> bool {
+        !self.actions_taken.is_empty() && self.last_reaction != Some(ScreenReaction::Unchanged)
+    }
 }
 
-/// What to do after handling one command.
-enum Flow {
-    Next,
-    Finish(StopReason),
-}
-
-/// Values shared by every command of one turn, bundled to keep signatures short.
-struct TurnContext<'a> {
-    mode: Mode,
-    frame: &'a Frame,
-    /// Set when the model itself asked for the user's approval this turn.
-    model_confirm: Option<&'a str>,
-    events: &'a mpsc::Sender<Event>,
-    cancel: &'a CancellationToken,
+/// Observations about a finished turn that the model could not have made itself.
+fn notes_about(turn: &TurnSummary, reaction: Option<ScreenReaction>) -> Vec<String> {
+    let mut notes = Vec::new();
+    if turn.replanned {
+        notes.push(
+            "The screen changed while you were planning, so your planned actions were not performed. \
+             Look at this new screenshot and plan again."
+                .to_string(),
+        );
+    }
+    for line in &turn.blocked {
+        notes.push(format!(
+            "`{line}` was not performed again because the screen has not changed since you last \
+             did it. Try something different."
+        ));
+    }
+    if reaction == Some(ScreenReaction::Unchanged) {
+        notes.push(
+            "The screen did not visibly change after your last actions, so they may not have worked."
+                .to_string(),
+        );
+    }
+    notes
 }
 
 impl Agent {
-    pub fn new(
-        planner: Arc<dyn Planner>,
-        capture: Arc<dyn Capture>,
-        input: Arc<dyn Input>,
-        confirmer: Arc<dyn Confirmer>,
-    ) -> Self {
+    pub fn new(parts: AgentParts) -> Self {
         Self {
-            planner,
-            capture,
-            input,
-            confirmer,
-            settle_wait: SETTLE_WAIT,
+            planner: parts.planner,
+            judge: parts.judge,
+            capture: parts.capture,
+            input: parts.input,
+            confirmer: parts.confirmer,
+            launcher: parts.launcher,
+            window: parts.window,
+            settle_timing: SettleTiming::default(),
+            takeover: Takeover::default(),
         }
     }
 
-    /// Changes the pause after acting. Tests use zero so they run instantly.
+    /// Uses `takeover` to learn whether the user grabbed the mouse or keyboard. The same flag
+    /// must be given to whatever watches the input.
+    #[must_use]
+    pub fn with_takeover(mut self, takeover: Takeover) -> Self {
+        self.takeover = takeover;
+        self
+    }
+
+    /// Changes how long the screen is watched after acting. Tests use near-zero waits.
     #[cfg(test)]
     #[must_use]
-    pub fn with_settle_wait(mut self, wait: Duration) -> Self {
-        self.settle_wait = wait;
+    pub fn with_settle_timing(mut self, timing: SettleTiming) -> Self {
+        self.settle_timing = timing;
         self
     }
 
@@ -187,9 +152,11 @@ impl Agent {
         events: &mpsc::Sender<Event>,
         cancel: &CancellationToken,
     ) -> StopReason {
-        self.planner.reset();
-        let reason = self.run_steps(goal, mode, events, cancel).await;
+        let mut reason = self.run_goal(goal, mode, events, cancel).await;
         self.input.release_all();
+        if reason == StopReason::Stopped && self.takeover.happened() {
+            reason = StopReason::UserTookOver;
+        }
         // Best effort, and bounded: a stalled interface must not keep the run alive.
         let finished = Event::Finished {
             reason: reason.clone(),
@@ -198,14 +165,96 @@ impl Agent {
         reason
     }
 
-    async fn run_steps(
+    /// Tries the quick route first, then falls back to the model.
+    async fn run_goal(
         &self,
         goal: &str,
         mode: Mode,
         events: &mpsc::Sender<Event>,
         cancel: &CancellationToken,
     ) -> StopReason {
-        let mut stuck = StuckDetector::new();
+        if let Some(QuickAction::OpenApp(app)) = quick::route(goal)
+            && let Some(reason) = self.open_app(app, mode, events, cancel).await
+        {
+            return reason;
+        }
+        self.run_turns(goal, mode, events, cancel).await
+    }
+
+    /// Opens `app` directly. Returns the reason the run ends, or `None` if the program could
+    /// not be started and the model should take over.
+    async fn open_app(
+        &self,
+        app: KnownApp,
+        mode: Mode,
+        events: &mpsc::Sender<Event>,
+        cancel: &CancellationToken,
+    ) -> Option<StopReason> {
+        let command = format!("open {}", app.display_name().to_lowercase());
+        let planned = Event::Planned {
+            commands: vec![command.clone()],
+        };
+        if !emit(events, cancel, planned).await {
+            return Some(StopReason::Stopped);
+        }
+        if mode != Mode::Drive {
+            let simulated = Event::Simulated { command };
+            return Some(if emit(events, cancel, simulated).await {
+                StopReason::DryRunComplete
+            } else {
+                StopReason::Stopped
+            });
+        }
+
+        // Remember how the screen looks now, so we can tell when the program's window appears.
+        let before = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Some(StopReason::Stopped),
+            glance = self.capture.glance() => match glance {
+                Ok(thumbnail) => thumbnail,
+                Err(error) => return Some(StopReason::CaptureError(error.to_string())),
+            },
+        };
+        let launched = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Some(StopReason::Stopped),
+            launched = self.launcher.launch(app) => launched,
+        };
+        if let Err(error) = launched {
+            let note = Event::Say {
+                text: format!("{error}. Asking the model instead."),
+            };
+            return if emit(events, cancel, note).await {
+                None
+            } else {
+                Some(StopReason::Stopped)
+            };
+        }
+        if !emit(events, cancel, Event::Executed { command }).await {
+            return Some(StopReason::Stopped);
+        }
+
+        // Give the window a moment to appear, so the run does not end before it is visible.
+        let settled = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Some(StopReason::Stopped),
+            settled = wait_for_settle(self.capture.as_ref(), &before, &self.settle_timing) => settled,
+        };
+        if let Err(error) = settled {
+            tracing::debug!(%error, "could not watch the program open; carrying on");
+        }
+        Some(StopReason::Done(format!("Opened {}.", app.display_name())))
+    }
+
+    /// The model-driven loop: up to [`MAX_STEPS`] turns of see, plan and act, settle.
+    async fn run_turns(
+        &self,
+        goal: &str,
+        mode: Mode,
+        events: &mpsc::Sender<Event>,
+        cancel: &CancellationToken,
+    ) -> StopReason {
+        let mut memory = RunMemory::default();
 
         for step in 1..=MAX_STEPS {
             if !emit(events, cancel, Event::Step { n: step }).await {
@@ -225,10 +274,38 @@ impl Agent {
             let see = seeing.elapsed();
 
             // Plan and act, overlapped: each step is performed as soon as the model finishes it.
-            let turn = match self.run_turn(goal, mode, &frame, events, cancel).await {
+            let blocked_lines = memory.guard.lines_to_block(&frame.thumbnail).to_vec();
+            let setup = TurnSetup {
+                goal,
+                mode,
+                frame: &frame,
+                actions_taken: &memory.actions_taken,
+                notes: &memory.notes,
+                blocked_lines: &blocked_lines,
+                may_replan: memory.consecutive_replans < MAX_CONSECUTIVE_REPLANS,
+                check_progress: mode == Mode::Drive && memory.worth_checking_progress(),
+            };
+            let turn = match self.run_turn(&setup, events, cancel).await {
                 Ok(turn) => turn,
                 Err(reason) => return reason,
             };
+
+            // Settle: after acting, wait for the screen to react and calm down.
+            let settling = Instant::now();
+            let reaction = if turn.acted {
+                let watched = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return StopReason::Stopped,
+                    watched = wait_for_settle(self.capture.as_ref(), &frame.thumbnail, &self.settle_timing) => watched,
+                };
+                match watched {
+                    Ok(reaction) => Some(reaction),
+                    Err(error) => return StopReason::CaptureError(error.to_string()),
+                }
+            } else {
+                None
+            };
+            let settle = settling.elapsed();
 
             let timing = Event::Timing {
                 step,
@@ -236,296 +313,47 @@ impl Agent {
                 first_action_ms: turn.first_step.map(millis),
                 plan_ms: millis(turn.planning),
                 act_ms: millis(turn.acting),
+                settle_ms: millis(settle),
             };
             if !emit(events, cancel, timing).await {
                 return StopReason::Stopped;
             }
 
-            if stuck.observe(frame.thumb_hash, &turn.lines) {
+            memory.notes = notes_about(&turn, reaction);
+            memory.last_reaction = reaction;
+            memory.consecutive_replans = if turn.replanned {
+                memory.consecutive_replans + 1
+            } else {
+                0
+            };
+            memory.remember_actions(turn.performed);
+            if memory
+                .guard
+                .finish_turn(frame.thumbnail.clone(), turn.lines)
+            {
                 return StopReason::Stuck;
             }
             // Outside drive mode nothing changes on screen, so further turns would only repeat.
             if mode != Mode::Drive {
                 return StopReason::DryRunComplete;
             }
-            // Give the screen a moment to react before looking at it again.
-            if turn.acted && !self.settle_wait.is_zero() {
-                tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return StopReason::Stopped,
-                    () = tokio::time::sleep(self.settle_wait) => {}
-                }
-            }
         }
         StopReason::MaxSteps
-    }
-
-    /// Runs one turn: asks the planner and performs each step it streams back, while it is
-    /// still writing. Returns what happened, or the reason the whole run must end.
-    async fn run_turn(
-        &self,
-        goal: &str,
-        mode: Mode,
-        frame: &Frame,
-        events: &mpsc::Sender<Event>,
-        cancel: &CancellationToken,
-    ) -> Result<TurnSummary, StopReason> {
-        let request = TurnRequest { goal, frame };
-        let (steps_tx, mut steps) = mpsc::channel::<PlanStep>(PLAN_CHANNEL_CAPACITY);
-        let started = Instant::now();
-        // The planner owns the sender, so `steps` closes by itself when the planner finishes.
-        let planning = self.planner.next_turn(&request, steps_tx, cancel);
-        tokio::pin!(planning);
-        let deadline = tokio::time::sleep(MODEL_TIMEOUT);
-        tokio::pin!(deadline);
-
-        let mut summary = TurnSummary::default();
-        let mut outcome: Option<Result<(), ModelError>> = None;
-
-        loop {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Err(StopReason::Stopped),
-                () = &mut deadline => {
-                    return Err(StopReason::ModelError("the model did not answer in time".into()));
-                }
-                step = steps.recv() => {
-                    let Some(step) = step else { break };
-                    summary.first_step.get_or_insert_with(|| started.elapsed());
-                    self.run_step(step, mode, frame, &mut summary, events, cancel).await?;
-                }
-                result = &mut planning, if outcome.is_none() => {
-                    summary.planning = started.elapsed();
-                    outcome = Some(result);
-                }
-            }
-        }
-
-        let outcome = match outcome {
-            Some(result) => result,
-            // The steps channel closed before the planner reported back (it dropped its sender).
-            None => tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Err(StopReason::Stopped),
-                () = &mut deadline => {
-                    return Err(StopReason::ModelError("the model did not answer in time".into()));
-                }
-                result = &mut planning => result,
-            },
-        };
-        match outcome {
-            Ok(()) => Ok(summary),
-            Err(ModelError::Cancelled) => Err(StopReason::Stopped),
-            Err(error) => Err(StopReason::ModelError(error.to_string())),
-        }
-    }
-
-    /// Announces and performs the commands of one planned step.
-    async fn run_step(
-        &self,
-        step: PlanStep,
-        mode: Mode,
-        frame: &Frame,
-        summary: &mut TurnSummary,
-        events: &mpsc::Sender<Event>,
-        cancel: &CancellationToken,
-    ) -> Result<(), StopReason> {
-        let mut commands = step.commands;
-        // The whole turn shares one budget, however many steps the model splits it into.
-        let room = MAX_COMMANDS_PER_TURN.saturating_sub(summary.lines.len());
-        if commands.len() > room {
-            commands.truncate(room);
-            if !summary.truncated {
-                summary.truncated = true;
-                let note = Event::Say {
-                    text: format!(
-                        "The model asked for more than {MAX_COMMANDS_PER_TURN} actions; extras were skipped."
-                    ),
-                };
-                if !emit(events, cancel, note).await {
-                    return Err(StopReason::Stopped);
-                }
-            }
-        }
-        if commands.is_empty() {
-            return Ok(());
-        }
-
-        let lines: Vec<String> = commands.iter().map(ToString::to_string).collect();
-        summary.lines.extend(lines.iter().cloned());
-        let planned = Event::Planned {
-            commands: lines.clone(),
-        };
-        if !emit(events, cancel, planned).await {
-            return Err(StopReason::Stopped);
-        }
-
-        let turn = TurnContext {
-            mode,
-            frame,
-            model_confirm: step.confirm_reason.as_deref(),
-            events,
-            cancel,
-        };
-        for (command, line) in commands.iter().zip(&lines) {
-            let acting = Instant::now();
-            let flow = self.handle(command, line, &turn).await;
-            if command.is_action() {
-                summary.acting += acting.elapsed();
-                summary.acted |= mode == Mode::Drive;
-            }
-            if let Flow::Finish(reason) = flow {
-                return Err(reason);
-            }
-        }
-        Ok(())
-    }
-
-    /// Runs one command through the safety gate and, if allowed, performs it.
-    async fn handle(&self, command: &Command, line: &str, turn: &TurnContext<'_>) -> Flow {
-        // Commands that never touch the computer.
-        match command {
-            Command::Say { text } => {
-                return flow_after_emit(turn, Event::Say { text: text.clone() }).await;
-            }
-            Command::Done { summary } => return Flow::Finish(StopReason::Done(summary.clone())),
-            Command::Wait { ms } => {
-                if turn.mode == Mode::Drive {
-                    tokio::select! {
-                        biased;
-                        () = turn.cancel.cancelled() => return Flow::Finish(StopReason::Stopped),
-                        () = tokio::time::sleep(Duration::from_millis(u64::from(*ms))) => {}
-                    }
-                }
-                return Flow::Next;
-            }
-            _ => {}
-        }
-
-        let mut verdict = safety::evaluate(command, turn.mode, &Ctx::default());
-        // If the model flagged this step, an otherwise-allowed action needs approval too.
-        if matches!(verdict, Verdict::Allow)
-            && let Some(reason) = turn.model_confirm
-        {
-            verdict = Verdict::Confirm {
-                reason: reason.to_string(),
-            };
-        }
-        let command_text = line.to_string();
-
-        match verdict {
-            Verdict::Simulate => {
-                flow_after_emit(
-                    turn,
-                    Event::Simulated {
-                        command: command_text,
-                    },
-                )
-                .await
-            }
-            Verdict::Deny { reason } => {
-                flow_after_emit(
-                    turn,
-                    Event::Denied {
-                        command: command_text,
-                        reason,
-                    },
-                )
-                .await
-            }
-            Verdict::Confirm { reason } if turn.mode != Mode::Drive => {
-                flow_after_emit(
-                    turn,
-                    Event::WouldAsk {
-                        command: command_text,
-                        reason,
-                    },
-                )
-                .await
-            }
-            Verdict::Confirm { reason } => {
-                let ask = Event::NeedsConfirm {
-                    command: command_text.clone(),
-                    reason: reason.clone(),
-                };
-                if !emit(turn.events, turn.cancel, ask).await {
-                    return Flow::Finish(StopReason::Stopped);
-                }
-                let approved = tokio::select! {
-                    biased;
-                    () = turn.cancel.cancelled() => return Flow::Finish(StopReason::Stopped),
-                    answer = tokio::time::timeout(
-                        CONFIRM_TIMEOUT,
-                        self.confirmer.confirm(&command_text, &reason, turn.cancel),
-                    ) => answer.unwrap_or(false),
-                };
-                if approved {
-                    self.perform(command, command_text, turn).await
-                } else {
-                    Flow::Finish(StopReason::Declined)
-                }
-            }
-            Verdict::Allow => self.perform(command, command_text, turn).await,
-        }
-    }
-
-    /// Performs an approved command, stopping promptly if the run is cancelled mid-action.
-    async fn perform(
-        &self,
-        command: &Command,
-        command_text: String,
-        turn: &TurnContext<'_>,
-    ) -> Flow {
-        let result = tokio::select! {
-            biased;
-            () = turn.cancel.cancelled() => return Flow::Finish(StopReason::Stopped),
-            result = self.input.perform(command, &turn.frame.metrics) => result,
-        };
-        match result {
-            Ok(()) => {
-                flow_after_emit(
-                    turn,
-                    Event::Executed {
-                        command: command_text,
-                    },
-                )
-                .await
-            }
-            Err(error) => Flow::Finish(StopReason::InputError(error.to_string())),
-        }
-    }
-}
-
-/// Sends `event`, or reports that the run should end because it was cancelled or the
-/// interface went away.
-async fn flow_after_emit(turn: &TurnContext<'_>, event: Event) -> Flow {
-    if emit(turn.events, turn.cancel, event).await {
-        Flow::Next
-    } else {
-        Flow::Finish(StopReason::Stopped)
-    }
-}
-
-/// Delivers an event. Returns false if the run was cancelled or the receiver is gone, in which
-/// case the caller must stop. Waiting on a full channel is cancel-safe, so a slow interface
-/// can never deadlock the loop.
-async fn emit(events: &mpsc::Sender<Event>, cancel: &CancellationToken, event: Event) -> bool {
-    tokio::select! {
-        biased;
-        () = cancel.cancelled() => false,
-        sent = events.send(event) => sent.is_ok(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::{Button, Point};
+    use crate::agent::limits::PROGRESS_HOLD;
+    use crate::capture::Thumbnail;
+    use crate::commands::{Button, Command, Point};
     use crate::models::PlanStep;
     use crate::testing::{
-        FailingPlanner, FakeCapture, FakeConfirmer, FakeInput, HangingPlanner, ScriptedPlanner,
-        SlowFinishPlanner,
+        FailingPlanner, FakeCapture, FakeConfirmer, FakeInput, FakeJudge, FakeLauncher, FakeWindow,
+        HangingPlanner, ScriptedPlanner, SlowFinishPlanner,
     };
+    use std::time::Duration;
 
     fn click() -> Command {
         Command::Click {
@@ -535,40 +363,82 @@ mod tests {
         }
     }
 
+    fn done() -> Command {
+        Command::Done {
+            summary: String::new(),
+        }
+    }
+
     fn turn(commands: Vec<Command>) -> PlanStep {
         PlanStep {
             commands,
             confirm_reason: None,
+            blocked_reason: None,
         }
     }
 
+    /// An agent built from fakes, plus handles to inspect what happened.
     struct Rig {
-        agent: Agent,
         planner: Arc<ScriptedPlanner>,
         input: Arc<FakeInput>,
+        launcher: Arc<FakeLauncher>,
+        parts: AgentParts,
     }
 
-    fn rig(planner: ScriptedPlanner, capture: FakeCapture, approve: bool) -> Rig {
-        let planner = Arc::new(planner);
-        let input = Arc::new(FakeInput::default());
-        let agent = Agent::new(
-            planner.clone(),
-            Arc::new(capture),
-            input.clone(),
-            Arc::new(FakeConfirmer { answer: approve }),
-        )
-        .with_settle_wait(Duration::ZERO);
-        Rig {
-            agent,
-            planner,
-            input,
+    impl Rig {
+        fn new(planner: ScriptedPlanner, capture: FakeCapture) -> Self {
+            let planner = Arc::new(planner);
+            let input = Arc::new(FakeInput::default());
+            let launcher = Arc::new(FakeLauncher::default());
+            let parts = AgentParts {
+                planner: planner.clone(),
+                judge: Arc::new(FakeJudge::not_done()),
+                capture: Arc::new(capture),
+                input: input.clone(),
+                confirmer: Arc::new(FakeConfirmer { answer: true }),
+                launcher: launcher.clone(),
+                window: Arc::new(FakeWindow::default()),
+            };
+            Self {
+                planner,
+                input,
+                launcher,
+                parts,
+            }
+        }
+
+        fn focused_on(mut self, title: &str) -> Self {
+            self.parts.window = Arc::new(FakeWindow::titled(title));
+            self
+        }
+
+        fn declining(mut self) -> Self {
+            self.parts.confirmer = Arc::new(FakeConfirmer { answer: false });
+            self
+        }
+
+        fn judged_by(mut self, judge: FakeJudge) -> Self {
+            self.parts.judge = Arc::new(judge);
+            self
+        }
+
+        fn agent(
+            self,
+        ) -> (
+            Agent,
+            Arc<ScriptedPlanner>,
+            Arc<FakeInput>,
+            Arc<FakeLauncher>,
+        ) {
+            let agent = Agent::new(self.parts).with_settle_timing(SettleTiming::instant());
+            (agent, self.planner, self.input, self.launcher)
         }
     }
 
-    async fn run(rig: &Rig, mode: Mode) -> (StopReason, Vec<Event>) {
+    async fn run(agent: &Agent, goal: &str, mode: Mode) -> (StopReason, Vec<Event>) {
         let (tx, mut rx) = mpsc::channel(4_000);
         let cancel = CancellationToken::new();
-        let reason = rig.agent.run("goal", mode, &tx, &cancel).await;
+        let reason = agent.run(goal, mode, &tx, &cancel).await;
         drop(tx);
         let mut events = Vec::new();
         while let Ok(event) = rx.try_recv() {
@@ -579,91 +449,119 @@ mod tests {
 
     #[tokio::test]
     async fn done_command_ends_the_run() {
-        let rig = rig(
+        let (agent, ..) = Rig::new(
             ScriptedPlanner::once(vec![turn(vec![Command::Done {
                 summary: "ok".into(),
             }])]),
             FakeCapture::changing(),
-            true,
-        );
-        let (reason, events) = run(&rig, Mode::Drive).await;
+        )
+        .agent();
+        let (reason, events) = run(&agent, "goal", Mode::Drive).await;
         assert_eq!(reason, StopReason::Done("ok".into()));
         assert!(matches!(events.last(), Some(Event::Finished { .. })));
     }
 
     #[tokio::test]
     async fn drive_mode_performs_allowed_actions() {
-        let rig = rig(
-            ScriptedPlanner::once(vec![
-                turn(vec![click()]),
-                turn(vec![Command::Done {
-                    summary: String::new(),
-                }]),
-            ]),
+        let (agent, _, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click()]), turn(vec![done()])]),
             FakeCapture::changing(),
-            true,
-        );
-        let (reason, _) = run(&rig, Mode::Drive).await;
+        )
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert!(matches!(reason, StopReason::Done(_)));
-        assert_eq!(rig.input.performed(), vec!["click 10 10".to_string()]);
+        assert_eq!(input.performed(), vec!["click 10 10".to_string()]);
     }
 
     #[tokio::test]
     async fn dry_run_performs_nothing_and_ends_after_one_turn() {
-        let rig = rig(
+        let (agent, planner, input, _) = Rig::new(
             ScriptedPlanner::repeating(vec![click()]),
             FakeCapture::changing(),
-            true,
-        );
-        let (reason, events) = run(&rig, Mode::DryRun).await;
+        )
+        .agent();
+        let (reason, events) = run(&agent, "goal", Mode::DryRun).await;
         assert_eq!(reason, StopReason::DryRunComplete);
-        assert!(rig.input.performed().is_empty());
+        assert!(input.performed().is_empty());
         assert!(events.iter().any(|e| matches!(e, Event::Simulated { .. })));
-        assert_eq!(rig.planner.calls(), 1);
+        assert_eq!(planner.calls(), 1);
     }
 
     #[tokio::test]
     async fn stops_at_the_step_limit() {
-        let rig = rig(
-            ScriptedPlanner::repeating(vec![click()]),
-            FakeCapture::changing(),
-            true,
-        );
-        let (reason, _) = run(&rig, Mode::Drive).await;
+        // A different click each turn, so the repeat guard has nothing to object to.
+        let clicks: Vec<PlanStep> = (0..u16::try_from(MAX_STEPS).unwrap())
+            .map(|n| {
+                turn(vec![Command::Click {
+                    at: Point::new(n, n).unwrap(),
+                    button: Button::Left,
+                    count: 1,
+                }])
+            })
+            .collect();
+        let (agent, planner, input, _) =
+            Rig::new(ScriptedPlanner::once(clicks), FakeCapture::changing()).agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert_eq!(reason, StopReason::MaxSteps);
-        assert_eq!(rig.planner.calls(), MAX_STEPS as usize);
-        assert_eq!(rig.input.performed().len(), MAX_STEPS as usize);
+        assert_eq!(planner.calls(), MAX_STEPS as usize);
+        assert_eq!(input.performed().len(), MAX_STEPS as usize);
     }
 
     #[tokio::test]
-    async fn an_unchanging_screen_with_the_same_action_is_stuck() {
-        let rig = rig(
+    async fn repeating_a_command_on_an_unchanged_screen_is_blocked_and_then_stuck() {
+        let (agent, _, input, _) = Rig::new(
             ScriptedPlanner::repeating(vec![click()]),
             FakeCapture::frozen(),
-            true,
-        );
-        let (reason, _) = run(&rig, Mode::Drive).await;
+        )
+        .agent();
+        let (reason, events) = run(&agent, "goal", Mode::Drive).await;
         assert_eq!(reason, StopReason::Stuck);
-        // The third identical turn is noticed as soon as it has been planned.
-        assert_eq!(rig.input.performed().len(), 3);
+        // Only the first click ran; the two repeats were skipped with a visible note.
+        assert_eq!(input.performed().len(), 1);
+        let skipped = events
+            .iter()
+            .filter(|e| matches!(e, Event::Say { text } if text.starts_with("Skipped")))
+            .count();
+        assert_eq!(skipped, 2);
+    }
+
+    #[tokio::test]
+    async fn the_model_is_told_when_a_repeat_was_blocked() {
+        let (agent, planner, ..) = Rig::new(
+            ScriptedPlanner::repeating(vec![click()]),
+            FakeCapture::frozen(),
+        )
+        .agent();
+        run(&agent, "goal", Mode::Drive).await;
+        // The note about the blocked repeat (turn 2) reaches the model on its third request.
+        let notes = planner.notes_per_call();
+        assert!(
+            notes[2]
+                .iter()
+                .any(|note| note.contains("was not performed again"))
+        );
     }
 
     #[tokio::test]
     async fn extra_commands_are_truncated_with_a_visible_note() {
-        let many = vec![click(); MAX_COMMANDS_PER_TURN + 3];
-        let rig = rig(
+        let many = vec![click(); crate::agent::limits::MAX_COMMANDS_PER_TURN + 3];
+        let (agent, _, input, _) = Rig::new(
             ScriptedPlanner::once(vec![turn(many)]),
             FakeCapture::changing(),
-            true,
-        );
-        let (_, events) = run(&rig, Mode::Drive).await;
+        )
+        .agent();
+        let (_, events) = run(&agent, "goal", Mode::Drive).await;
         assert!(events.iter().any(|e| matches!(e, Event::Say { .. })));
-        assert_eq!(rig.input.performed().len(), MAX_COMMANDS_PER_TURN);
+        // The identical clicks are within one turn, so none of them is a "repeat".
+        assert_eq!(
+            input.performed().len(),
+            crate::agent::limits::MAX_COMMANDS_PER_TURN
+        );
     }
 
     #[tokio::test]
     async fn denied_commands_are_skipped_and_the_run_continues() {
-        let rig = rig(
+        let (agent, _, input, _) = Rig::new(
             ScriptedPlanner::once(vec![turn(vec![
                 Command::Type {
                     text: "rm -rf /".into(),
@@ -673,11 +571,11 @@ mod tests {
                 },
             ])]),
             FakeCapture::changing(),
-            true,
-        );
-        let (reason, events) = run(&rig, Mode::Drive).await;
+        )
+        .agent();
+        let (reason, events) = run(&agent, "goal", Mode::Drive).await;
         assert!(matches!(reason, StopReason::Done(_)));
-        assert!(rig.input.performed().is_empty());
+        assert!(input.performed().is_empty());
         assert!(events.iter().any(|e| matches!(e, Event::Denied { .. })));
     }
 
@@ -686,14 +584,68 @@ mod tests {
         let risky = Command::Type {
             text: "a\nb".into(),
         };
-        let rig = rig(
+        let (agent, _, input, _) = Rig::new(
             ScriptedPlanner::once(vec![turn(vec![risky])]),
             FakeCapture::changing(),
-            false,
-        );
-        let (reason, _) = run(&rig, Mode::Drive).await;
+        )
+        .declining()
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert_eq!(reason, StopReason::Declined);
-        assert!(rig.input.performed().is_empty());
+        assert!(input.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn typing_into_a_terminal_window_is_refused_using_the_real_focus() {
+        let (agent, _, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![
+                turn(vec![Command::Type { text: "dir".into() }]),
+                turn(vec![done()]),
+            ]),
+            FakeCapture::changing(),
+        )
+        .focused_on("Windows PowerShell")
+        .agent();
+        let (_, events) = run(&agent, "goal", Mode::Drive).await;
+        assert!(
+            input.performed().is_empty(),
+            "nothing may be typed into a terminal"
+        );
+        assert!(events.iter().any(|e| matches!(e, Event::Denied { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_model_blocked_step_stops_the_run_and_acts_on_nothing() {
+        let blocked = PlanStep {
+            commands: Vec::new(),
+            confirm_reason: None,
+            blocked_reason: Some("hidden instructions on the page".into()),
+        };
+        let (agent, _, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![blocked]),
+            FakeCapture::changing(),
+        )
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
+        assert_eq!(
+            reason,
+            StopReason::Blocked("hidden instructions on the page".into())
+        );
+        assert!(input.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn asking_the_user_ends_the_run_with_the_question() {
+        let (agent, _, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![Command::Ask {
+                question: "Which file?".into(),
+            }])]),
+            FakeCapture::changing(),
+        )
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
+        assert_eq!(reason, StopReason::NeedsInput("Which file?".into()));
+        assert!(input.performed().is_empty());
     }
 
     #[tokio::test]
@@ -701,19 +653,14 @@ mod tests {
         let risky = Command::Type {
             text: "a\nb".into(),
         };
-        let rig = rig(
-            ScriptedPlanner::once(vec![
-                turn(vec![risky]),
-                turn(vec![Command::Done {
-                    summary: String::new(),
-                }]),
-            ]),
+        let (agent, _, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![risky]), turn(vec![done()])]),
             FakeCapture::changing(),
-            true,
-        );
-        let (reason, _) = run(&rig, Mode::Drive).await;
+        )
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert!(matches!(reason, StopReason::Done(_)));
-        assert_eq!(rig.input.performed().len(), 1);
+        assert_eq!(input.performed().len(), 1);
     }
 
     #[tokio::test]
@@ -721,56 +668,42 @@ mod tests {
         let flagged = PlanStep {
             commands: vec![click()],
             confirm_reason: Some("sure?".into()),
+            blocked_reason: None,
         };
-        let rig = rig(
+        let (agent, _, input, _) = Rig::new(
             ScriptedPlanner::once(vec![flagged]),
             FakeCapture::changing(),
-            false,
-        );
-        let (reason, _) = run(&rig, Mode::Drive).await;
+        )
+        .declining()
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert_eq!(reason, StopReason::Declined);
-        assert!(rig.input.performed().is_empty());
+        assert!(input.performed().is_empty());
     }
 
     #[tokio::test]
     async fn a_failing_model_ends_the_run_with_a_reason() {
-        let agent = Agent::new(
-            Arc::new(FailingPlanner),
-            Arc::new(FakeCapture::changing()),
-            Arc::new(FakeInput::default()),
-            Arc::new(FakeConfirmer { answer: true }),
-        );
-        let (tx, _rx) = mpsc::channel(64);
-        let reason = agent
-            .run("goal", Mode::Drive, &tx, &CancellationToken::new())
-            .await;
+        let mut rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        rig.parts.planner = Arc::new(FailingPlanner);
+        let (agent, ..) = rig.agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert!(matches!(reason, StopReason::ModelError(_)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_model_that_never_answers_times_out() {
-        let agent = Agent::new(
-            Arc::new(HangingPlanner),
-            Arc::new(FakeCapture::changing()),
-            Arc::new(FakeInput::default()),
-            Arc::new(FakeConfirmer { answer: true }),
-        );
-        let (tx, _rx) = mpsc::channel(64);
-        let reason = agent
-            .run("goal", Mode::Drive, &tx, &CancellationToken::new())
-            .await;
+        let mut rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        rig.parts.planner = Arc::new(HangingPlanner);
+        let (agent, ..) = rig.agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert!(matches!(reason, StopReason::ModelError(_)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn cancelling_mid_request_stops_promptly_and_releases_inputs() {
-        let input = Arc::new(FakeInput::default());
-        let agent = Agent::new(
-            Arc::new(HangingPlanner),
-            Arc::new(FakeCapture::changing()),
-            input.clone(),
-            Arc::new(FakeConfirmer { answer: true }),
-        );
+        let mut rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        rig.parts.planner = Arc::new(HangingPlanner);
+        let (agent, _, input, _) = rig.agent();
         let (tx, _rx) = mpsc::channel(64);
         let cancel = CancellationToken::new();
         let canceller = cancel.clone();
@@ -782,37 +715,46 @@ mod tests {
         assert!(input.releases() >= 1);
     }
 
+    #[tokio::test]
+    async fn held_keys_are_released_when_an_input_fails() {
+        let mut rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click()])]),
+            FakeCapture::changing(),
+        );
+        let input = Arc::new(FakeInput::failing());
+        rig.parts.input = input.clone();
+        let (agent, ..) = rig.agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
+        assert!(matches!(reason, StopReason::InputError(_)));
+        assert!(
+            input.releases() >= 1,
+            "a failed run must still let go of held input"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_full_event_channel_does_not_deadlock_a_cancelled_run() {
-        let rig = rig(
+        let (agent, ..) = Rig::new(
             ScriptedPlanner::repeating(vec![click()]),
             FakeCapture::changing(),
-            true,
-        );
+        )
+        .agent();
         // Capacity 1 and nobody reading: the loop blocks on the second event.
         let (tx, _rx) = mpsc::channel(1);
         let cancel = CancellationToken::new();
         let canceller = cancel.clone();
-        let (reason, ()) = tokio::join!(
-            rig.agent.run("goal", Mode::Drive, &tx, &cancel),
-            async move {
-                tokio::task::yield_now().await;
-                canceller.cancel();
-            }
-        );
+        let (reason, ()) = tokio::join!(agent.run("goal", Mode::Drive, &tx, &cancel), async move {
+            tokio::task::yield_now().await;
+            canceller.cancel();
+        });
         assert_eq!(reason, StopReason::Stopped);
     }
 
     #[tokio::test(start_paused = true)]
     async fn acts_on_the_first_step_while_the_model_is_still_writing() {
-        let input = Arc::new(FakeInput::default());
-        let agent = Agent::new(
-            Arc::new(SlowFinishPlanner(turn(vec![click()]))),
-            Arc::new(FakeCapture::changing()),
-            input.clone(),
-            Arc::new(FakeConfirmer { answer: true }),
-        )
-        .with_settle_wait(Duration::ZERO);
+        let mut rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        rig.parts.planner = Arc::new(SlowFinishPlanner(turn(vec![click()])));
+        let (agent, _, input, _) = rig.agent();
         let (tx, _rx) = mpsc::channel(64);
         let cancel = CancellationToken::new();
         let canceller = cancel.clone();
@@ -830,17 +772,12 @@ mod tests {
 
     #[tokio::test]
     async fn each_turn_reports_where_the_time_went() {
-        let rig = rig(
-            ScriptedPlanner::once(vec![
-                turn(vec![click()]),
-                turn(vec![Command::Done {
-                    summary: String::new(),
-                }]),
-            ]),
+        let (agent, ..) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click()]), turn(vec![done()])]),
             FakeCapture::changing(),
-            true,
-        );
-        let (_, events) = run(&rig, Mode::Drive).await;
+        )
+        .agent();
+        let (_, events) = run(&agent, "goal", Mode::Drive).await;
         let timings: Vec<&Event> = events
             .iter()
             .filter(|e| matches!(e, Event::Timing { .. }))
@@ -855,5 +792,212 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    // --- Quick actions ---
+
+    #[tokio::test]
+    async fn open_notepad_runs_without_calling_the_model() {
+        let (agent, planner, _, launcher) =
+            Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing()).agent();
+        let (reason, events) = run(&agent, "open notepad", Mode::Drive).await;
+        assert_eq!(reason, StopReason::Done("Opened Notepad.".into()));
+        assert_eq!(launcher.launched(), vec![KnownApp::Notepad]);
+        assert_eq!(planner.calls(), 0);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Executed { command } if command == "open notepad"))
+        );
+    }
+
+    #[tokio::test]
+    async fn open_notepad_in_a_dry_run_only_shows_what_would_happen() {
+        let (agent, _, _, launcher) =
+            Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing()).agent();
+        let (reason, events) = run(&agent, "open notepad", Mode::DryRun).await;
+        assert_eq!(reason, StopReason::DryRunComplete);
+        assert!(launcher.launched().is_empty());
+        assert!(events.iter().any(|e| matches!(e, Event::Simulated { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_program_that_will_not_start_is_left_to_the_model() {
+        let mut rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![done()])]),
+            FakeCapture::changing(),
+        );
+        rig.launcher = Arc::new(FakeLauncher::failing());
+        rig.parts.launcher = rig.launcher.clone();
+        let (agent, planner, ..) = rig.agent();
+        let (reason, _) = run(&agent, "open notepad", Mode::Drive).await;
+        assert!(matches!(reason, StopReason::Done(_)));
+        assert_eq!(planner.calls(), 1, "the model took over");
+    }
+
+    #[tokio::test]
+    async fn longer_goals_are_not_quick_actions() {
+        let (agent, planner, _, launcher) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![done()])]),
+            FakeCapture::changing(),
+        )
+        .agent();
+        run(&agent, "open notepad and type hello", Mode::Drive).await;
+        assert!(launcher.launched().is_empty());
+        assert_eq!(planner.calls(), 1);
+    }
+
+    // --- Stale plans ---
+
+    #[tokio::test]
+    async fn a_plan_made_for_a_screen_that_has_since_changed_is_not_carried_out() {
+        // The screenshot is black (0); by the time the model answers, the screen is white.
+        let capture = FakeCapture::frozen().with_glances(vec![Thumbnail::uniform(250)]);
+        let (agent, planner, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click()]), turn(vec![done()])]),
+            capture,
+        )
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
+        assert!(matches!(reason, StopReason::Done(_)));
+        assert!(
+            input.performed().is_empty(),
+            "the stale click must not happen"
+        );
+        assert_eq!(planner.calls(), 2, "the model was asked again");
+        let notes = planner.notes_per_call();
+        assert!(
+            notes[1]
+                .iter()
+                .any(|note| note.contains("changed while you were planning"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_screen_that_never_stops_changing_is_eventually_acted_on() {
+        // Every look shows a different screen, so every plan looks stale.
+        let capture = FakeCapture::frozen().with_glances(
+            (0..50)
+                .map(|n| Thumbnail::uniform(if n % 2 == 0 { 250 } else { 100 }))
+                .collect(),
+        );
+        let (agent, _, input, _) =
+            Rig::new(ScriptedPlanner::repeating(vec![click()]), capture).agent();
+        let (_, _) = run(&agent, "goal", Mode::Drive).await;
+        assert!(
+            !input.performed().is_empty(),
+            "after a few stale plans the next one must be carried out"
+        );
+    }
+
+    // --- Progress check ---
+
+    #[tokio::test]
+    async fn a_confident_progress_check_ends_the_run_before_the_next_action() {
+        let (agent, _, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click()]), turn(vec![click()])]),
+            FakeCapture::changing().reacting(),
+        )
+        .judged_by(FakeJudge::saying(true, 0.95, "The goal is on screen."))
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
+        assert_eq!(reason, StopReason::Done("The goal is on screen.".into()));
+        // Turn 1 acted (there was nothing to check yet); turn 2 was held and never performed.
+        assert_eq!(input.performed().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_progress_check_does_not_hold_the_action_for_long() {
+        let (agent, _, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![
+                turn(vec![click()]),
+                turn(vec![click()]),
+                turn(vec![done()]),
+            ]),
+            FakeCapture::changing().reacting(),
+        )
+        .judged_by(FakeJudge::never_answers())
+        .agent();
+        let started = Instant::now();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
+        assert!(matches!(reason, StopReason::Done(_)));
+        // The second click waited for the check, gave up after the hold, and went ahead.
+        assert_eq!(input.performed().len(), 2);
+        assert!(started.elapsed() >= PROGRESS_HOLD);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_doubtful_progress_check_changes_nothing() {
+        let (agent, _, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![
+                turn(vec![click()]),
+                turn(vec![click()]),
+                turn(vec![done()]),
+            ]),
+            FakeCapture::changing().reacting(),
+        )
+        .judged_by(FakeJudge::saying(true, 0.3, "maybe"))
+        .agent();
+        let (reason, _) = run(&agent, "goal", Mode::Drive).await;
+        assert!(matches!(reason, StopReason::Done(_)));
+        assert_eq!(input.performed().len(), 2);
+    }
+
+    // --- Taking over ---
+
+    #[tokio::test]
+    async fn a_user_takeover_is_reported_instead_of_a_plain_stop() {
+        let takeover = Takeover::default();
+        let mut rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        rig.parts.planner = Arc::new(HangingPlanner);
+        let (agent, ..) = rig.agent();
+        let agent = agent.with_takeover(takeover.clone());
+        let (tx, _rx) = mpsc::channel(64);
+        let cancel = CancellationToken::new();
+        let hook = cancel.clone();
+        let (reason, ()) = tokio::join!(agent.run("goal", Mode::Drive, &tx, &cancel), async move {
+            takeover.signal();
+            hook.cancel();
+        });
+        assert_eq!(reason, StopReason::UserTookOver);
+    }
+
+    #[test]
+    fn notes_describe_what_the_model_could_not_see() {
+        let mut turn = TurnSummary::default();
+        turn.blocked.push("click 1 1".into());
+        turn.replanned = true;
+        let notes = notes_about(&turn, Some(ScreenReaction::Unchanged));
+        assert_eq!(notes.len(), 3);
+        assert!(notes_about(&TurnSummary::default(), Some(ScreenReaction::Settled)).is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_actions_are_remembered() {
+        let mut memory = RunMemory::default();
+        memory.remember_actions((0..30).map(|n| format!("press {n}")).collect());
+        assert_eq!(memory.actions_taken.len(), MAX_ACTION_HISTORY);
+        assert_eq!(
+            memory.actions_taken.first().map(String::as_str),
+            Some("press 18")
+        );
+        assert_eq!(
+            memory.actions_taken.last().map(String::as_str),
+            Some("press 29")
+        );
+    }
+
+    #[test]
+    fn progress_is_only_checked_after_acting_on_a_screen_that_reacted() {
+        let mut memory = RunMemory::default();
+        assert!(!memory.worth_checking_progress(), "nothing done yet");
+        memory.remember_actions(vec!["click 1 1".into()]);
+        assert!(memory.worth_checking_progress());
+        memory.last_reaction = Some(ScreenReaction::Unchanged);
+        assert!(
+            !memory.worth_checking_progress(),
+            "the screen ignored the action"
+        );
     }
 }

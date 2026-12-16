@@ -1,14 +1,19 @@
 //! Test doubles shared by the unit tests. Only compiled for tests.
 //!
 //! Each fake stands in for something slow, risky or external (the screen, the keyboard, the
-//! model, the user) so the agent loop can be tested quickly and safely.
+//! model, the user, Windows itself) so the agent loop can be tested quickly and safely.
 
 use crate::agent::Confirmer;
-use crate::capture::{Capture, CaptureError, Frame};
+use crate::capture::{Capture, CaptureError, Frame, Thumbnail};
 use crate::commands::Command;
 use crate::geometry::ScreenMetrics;
 use crate::input::{Input, InputError};
-use crate::models::{ModelError, PlanStep, Planner, TurnRequest};
+use crate::models::{
+    ModelError, PlanStep, Planner, ProgressJudge, ProgressRequest, ProgressVerdict, TurnRequest,
+};
+use crate::quick::launcher::LaunchError;
+use crate::quick::{AppLauncher, KnownApp};
+use crate::safety::ForegroundWindow;
 use async_trait::async_trait;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -21,6 +26,7 @@ pub struct ScriptedPlanner {
     turns: Mutex<VecDeque<PlanStep>>,
     repeat: Option<Vec<Command>>,
     calls: AtomicUsize,
+    notes_seen: Mutex<Vec<Vec<String>>>,
 }
 
 impl ScriptedPlanner {
@@ -30,6 +36,7 @@ impl ScriptedPlanner {
             turns: Mutex::new(turns.into()),
             repeat: None,
             calls: AtomicUsize::new(0),
+            notes_seen: Mutex::default(),
         }
     }
 
@@ -39,6 +46,7 @@ impl ScriptedPlanner {
             turns: Mutex::new(VecDeque::new()),
             repeat: Some(commands),
             calls: AtomicUsize::new(0),
+            notes_seen: Mutex::default(),
         }
     }
 
@@ -46,17 +54,23 @@ impl ScriptedPlanner {
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
+
+    /// The notes the agent passed along with each request, in order.
+    pub fn notes_per_call(&self) -> Vec<Vec<String>> {
+        self.notes_seen.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
 impl Planner for ScriptedPlanner {
     async fn next_turn(
         &self,
-        _: &TurnRequest<'_>,
+        request: &TurnRequest<'_>,
         out: mpsc::Sender<PlanStep>,
         _: &CancellationToken,
     ) -> Result<(), ModelError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.notes_seen.lock().unwrap().push(request.notes.to_vec());
         let scripted = self.turns.lock().unwrap().pop_front();
         let step = scripted.unwrap_or_else(|| PlanStep {
             commands: self.repeat.clone().unwrap_or_else(|| {
@@ -65,6 +79,7 @@ impl Planner for ScriptedPlanner {
                 }]
             }),
             confirm_reason: None,
+            blocked_reason: None,
         });
         out.send(step).await.map_err(|_| ModelError::Cancelled)
     }
@@ -122,32 +137,134 @@ impl Planner for SlowFinishPlanner {
     }
 }
 
-/// A screen that either changes on every grab or never changes.
-pub struct FakeCapture {
-    changing: bool,
-    counter: AtomicU64,
+/// How a progress judge behaves.
+enum JudgeBehaviour {
+    Answer(ProgressVerdict),
+    NeverAnswer,
 }
 
-impl FakeCapture {
-    pub fn changing() -> Self {
+/// A progress judge with a fixed answer, or none at all.
+pub struct FakeJudge {
+    behaviour: JudgeBehaviour,
+}
+
+impl FakeJudge {
+    /// Always answers "not done yet", with full confidence.
+    pub fn not_done() -> Self {
+        Self::saying(false, 1.0, "not yet")
+    }
+
+    /// Always gives this answer.
+    pub fn saying(goal_reached: bool, confidence: f32, reason: &str) -> Self {
         Self {
-            changing: true,
-            counter: AtomicU64::new(0),
+            behaviour: JudgeBehaviour::Answer(ProgressVerdict {
+                goal_reached,
+                confidence,
+                reason: reason.into(),
+            }),
         }
     }
 
-    pub fn frozen() -> Self {
+    /// Never answers, like a model that is too slow.
+    pub fn never_answers() -> Self {
         Self {
-            changing: false,
-            counter: AtomicU64::new(0),
+            behaviour: JudgeBehaviour::NeverAnswer,
         }
+    }
+}
+
+#[async_trait]
+impl ProgressJudge for FakeJudge {
+    async fn judge(
+        &self,
+        _: &ProgressRequest<'_>,
+        _: &CancellationToken,
+    ) -> Result<ProgressVerdict, ModelError> {
+        match &self.behaviour {
+            JudgeBehaviour::Answer(verdict) => Ok(verdict.clone()),
+            JudgeBehaviour::NeverAnswer => std::future::pending().await,
+        }
+    }
+}
+
+/// A screen with scripted behaviour.
+///
+/// Full screenshots ([`Capture::grab`]) either change on every grab or never change. Quick
+/// looks ([`Capture::glance`]) normally show the screen as of the last grab, so a plan never
+/// looks stale by accident; the builder methods change that.
+pub struct FakeCapture {
+    changing: bool,
+    counter: AtomicU64,
+    /// How the screen looked at the last grab.
+    last: Mutex<Thumbnail>,
+    /// Glances to return before falling back to the normal behaviour. The final entry repeats.
+    scripted_glances: Mutex<VecDeque<Thumbnail>>,
+    /// When set, glances show a small change from the last grab, as if the screen reacted.
+    reacting: bool,
+    failing: bool,
+}
+
+impl FakeCapture {
+    fn new(changing: bool) -> Self {
+        Self {
+            changing,
+            counter: AtomicU64::new(0),
+            last: Mutex::new(Thumbnail::uniform(0)),
+            scripted_glances: Mutex::default(),
+            reacting: false,
+            failing: false,
+        }
+    }
+
+    /// A screen that looks different on every grab.
+    pub fn changing() -> Self {
+        Self::new(true)
+    }
+
+    /// A screen that never changes.
+    pub fn frozen() -> Self {
+        Self::new(false)
+    }
+
+    /// A screen whose every operation fails.
+    pub fn failing() -> Self {
+        Self {
+            failing: true,
+            ..Self::new(false)
+        }
+    }
+
+    /// Glances return `glances` in order (the last one repeats) instead of the last grab.
+    #[must_use]
+    pub fn with_glances(self, glances: Vec<Thumbnail>) -> Self {
+        *self.scripted_glances.lock().unwrap() = glances.into();
+        self
+    }
+
+    /// Glances show a small change from the last grab, as if the screen reacted to an action.
+    /// The change is small enough that a plan is not mistaken for stale.
+    #[must_use]
+    pub fn reacting(mut self) -> Self {
+        self.reacting = true;
+        self
     }
 }
 
 #[async_trait]
 impl Capture for FakeCapture {
     async fn grab(&self) -> Result<Frame, CaptureError> {
+        if self.failing {
+            return Err(CaptureError::Backend("the screen is unavailable".into()));
+        }
         let n = self.counter.fetch_add(1, Ordering::SeqCst);
+        // Levels 40 apart are always visibly different; a frozen screen stays at level 0.
+        let level = if self.changing {
+            ((n * 40) % 250) as u8
+        } else {
+            0
+        };
+        let thumbnail = Thumbnail::uniform(level);
+        *self.last.lock().unwrap() = thumbnail.clone();
         let jpeg: Arc<[u8]> = Arc::from(Vec::<u8>::new());
         Ok(Frame {
             jpeg,
@@ -157,7 +274,28 @@ impl Capture for FakeCapture {
                 width: 1920,
                 height: 1080,
             },
-            thumb_hash: if self.changing { n } else { 7 },
+            thumbnail,
+        })
+    }
+
+    async fn glance(&self) -> Result<Thumbnail, CaptureError> {
+        if self.failing {
+            return Err(CaptureError::Backend("the screen is unavailable".into()));
+        }
+        {
+            let mut scripted = self.scripted_glances.lock().unwrap();
+            if scripted.len() > 1 {
+                return Ok(scripted.pop_front().expect("length checked above"));
+            }
+            if let Some(last) = scripted.front() {
+                return Ok(last.clone());
+            }
+        }
+        let last = self.last.lock().unwrap().clone();
+        Ok(if self.reacting {
+            last.with_changed_cells(10)
+        } else {
+            last
         })
     }
 }
@@ -167,9 +305,18 @@ impl Capture for FakeCapture {
 pub struct FakeInput {
     performed: Mutex<Vec<String>>,
     releases: AtomicUsize,
+    failing: bool,
 }
 
 impl FakeInput {
+    /// An input driver whose every action fails, like input blocked by an administrator window.
+    pub fn failing() -> Self {
+        Self {
+            failing: true,
+            ..Self::default()
+        }
+    }
+
     pub fn performed(&self) -> Vec<String> {
         self.performed.lock().unwrap().clone()
     }
@@ -182,6 +329,9 @@ impl FakeInput {
 #[async_trait]
 impl Input for FakeInput {
     async fn perform(&self, command: &Command, _: &ScreenMetrics) -> Result<(), InputError> {
+        if self.failing {
+            return Err(InputError::Os("input is blocked".into()));
+        }
         self.performed.lock().unwrap().push(command.to_string());
         Ok(())
     }
@@ -200,5 +350,57 @@ pub struct FakeConfirmer {
 impl Confirmer for FakeConfirmer {
     async fn confirm(&self, _: &str, _: &str, _: &CancellationToken) -> bool {
         self.answer
+    }
+}
+
+/// A foreground window with a fixed title.
+#[derive(Default)]
+pub struct FakeWindow {
+    title: Option<String>,
+}
+
+impl FakeWindow {
+    pub fn titled(title: &str) -> Self {
+        Self {
+            title: Some(title.to_string()),
+        }
+    }
+}
+
+impl ForegroundWindow for FakeWindow {
+    fn title(&self) -> Option<String> {
+        self.title.clone()
+    }
+}
+
+/// A launcher that records which programs it was asked to open.
+#[derive(Default)]
+pub struct FakeLauncher {
+    launched: Mutex<Vec<KnownApp>>,
+    failing: bool,
+}
+
+impl FakeLauncher {
+    /// A launcher that cannot start anything.
+    pub fn failing() -> Self {
+        Self {
+            failing: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn launched(&self) -> Vec<KnownApp> {
+        self.launched.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl AppLauncher for FakeLauncher {
+    async fn launch(&self, app: KnownApp) -> Result<(), LaunchError> {
+        if self.failing {
+            return Err(LaunchError::new(app, "it is not installed"));
+        }
+        self.launched.lock().unwrap().push(app);
+        Ok(())
     }
 }

@@ -4,16 +4,19 @@
 //! confirmation) and the Tauri commands the web view can call. It contains no agent logic: it
 //! only wires the interface to [`crate::agent`].
 
-use crate::agent::{Agent, Confirmer, Event};
-use crate::capture::DxgiCapture;
+use crate::agent::{Agent, AgentParts, Confirmer, Event, Takeover};
+use crate::capture::Capture;
 use crate::error::AppError;
 use crate::input::SendInputDriver;
-use crate::models::ModelError;
 use crate::models::gemini::GeminiPlanner;
+use crate::models::{GeminiConnection, GeminiJudge, ModelError};
+use crate::quick::AppLauncher;
 use crate::safety::Mode;
 use crate::secrets::SecretStore;
+use crate::win::window::SystemForegroundWindow;
 use async_trait::async_trait;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tauri::State;
 use tauri::ipc::Channel;
 use tokio::sync::{mpsc, oneshot};
@@ -23,9 +26,15 @@ use url::Url;
 /// The only provider supported so far. Provider names are checked against an allow-list so the
 /// interface cannot create arbitrary Credential Manager entries.
 const PROVIDER_GEMINI: &str = "gemini";
-/// Model used when the interface does not name one. Confirmed (or changed) by the live contract
-/// test in `tests/gemini_contract.rs`.
-const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
+/// Model that plans the actions when the interface does not name one. It accepts the
+/// computer-use tool on the live API (see `docs/gemini-contract.md`).
+const DEFAULT_MODEL: &str = "gemini-3.5-flash";
+/// Model that answers the small "is the goal already reached?" question. It is a quick yes/no,
+/// so the cheapest model is the right one whatever model plans the actions.
+const PROGRESS_MODEL: &str = "gemini-3.5-flash-lite";
+/// After a run starts, input from the user is ignored for this long. Moving the mouse away from
+/// the Start button is not "taking over".
+const TAKEOVER_GRACE: Duration = Duration::from_secs(2);
 /// Longest goal accepted from the interface.
 const MAX_GOAL_LEN: usize = 2_000;
 /// Events buffered between the agent and the interface. Bounded on purpose (see the agent).
@@ -35,6 +44,11 @@ const EVENT_BUFFER: usize = 64;
 struct ActiveRun {
     cancel: CancellationToken,
     handle: tauri::async_runtime::JoinHandle<()>,
+    /// Set (before cancelling) when the user grabs the mouse or keyboard.
+    takeover: Takeover,
+    /// Only a run that really acts can be taken over; a dry run touches nothing.
+    interruptible: bool,
+    started: Instant,
 }
 
 type RunSlot = Arc<Mutex<Option<ActiveRun>>>;
@@ -43,23 +57,51 @@ type ConfirmSlot = Arc<Mutex<Option<oneshot::Sender<bool>>>>;
 /// Shared application state, registered with Tauri once at startup.
 pub struct AppState {
     secrets: Arc<dyn SecretStore>,
+    /// One screen-capture session shared by every run, so it is not set up again each time.
+    capture: Arc<dyn Capture>,
+    launcher: Arc<dyn AppLauncher>,
     run: RunSlot,
     confirm: ConfirmSlot,
 }
 
 impl AppState {
-    pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
+    pub fn new(
+        secrets: Arc<dyn SecretStore>,
+        capture: Arc<dyn Capture>,
+        launcher: Arc<dyn AppLauncher>,
+    ) -> Self {
         Self {
             secrets,
+            capture,
+            launcher,
             run: Arc::default(),
             confirm: Arc::default(),
         }
     }
 
     /// A handle that can cancel the current run from any thread (used by the Esc-twice hook).
-    pub fn canceller(&self) -> impl Fn() + Send + 'static {
+    pub fn stop_handler(&self) -> impl Fn() + Send + 'static {
         let run = Arc::clone(&self.run);
         move || cancel_current(&run)
+    }
+
+    /// A handle for the input hook to call when the user touches the mouse or keyboard. It
+    /// stops the current run if the user really took over (see [`should_take_over`]).
+    pub fn takeover_handler(&self) -> impl Fn() + Send + 'static {
+        let run = Arc::clone(&self.run);
+        let confirm = Arc::clone(&self.confirm);
+        move || {
+            let confirming = confirm
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some();
+            if let Some(active) = run.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+                && should_take_over(active.interruptible, active.started.elapsed(), confirming)
+            {
+                active.takeover.signal();
+                active.cancel.cancel();
+            }
+        }
     }
 
     /// Cancels the current run (if any) and waits for it to finish.
@@ -75,6 +117,13 @@ impl AppState {
             let _ = active.handle.await;
         }
     }
+}
+
+/// Decides whether user input should stop a run. Not while the run is only simulating, not in
+/// the first moments (the user's hand is still leaving the Start button), and never while a
+/// confirmation is open (answering it needs the mouse).
+fn should_take_over(interruptible: bool, run_age: Duration, confirming: bool) -> bool {
+    interruptible && !confirming && run_age >= TAKEOVER_GRACE
 }
 
 fn cancel_current(run: &RunSlot) {
@@ -154,27 +203,40 @@ pub async fn start_run(
         .secrets
         .get(PROVIDER_GEMINI)?
         .ok_or(ModelError::MissingKey)?;
-    let base_url = Url::parse(GeminiPlanner::DEFAULT_BASE_URL)
+    let base_url = Url::parse(GeminiConnection::DEFAULT_BASE_URL)
         .map_err(|e| AppError::Message(e.to_string()))?;
     let model = model
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_MODEL.to_string());
-    let planner = GeminiPlanner::new(key, base_url, model)?;
+    let connection = Arc::new(GeminiConnection::new(key, base_url)?);
+    let planner = GeminiPlanner::new(Arc::clone(&connection), model);
+    let judge = GeminiJudge::new(connection, PROGRESS_MODEL);
 
     state.stop_and_wait().await;
 
-    let agent = Agent::new(
-        Arc::new(planner),
-        Arc::new(DxgiCapture::new()?),
-        Arc::new(SendInputDriver::new()),
-        Arc::new(ChannelConfirmer {
+    let takeover = Takeover::default();
+    let agent = Agent::new(AgentParts {
+        planner: Arc::new(planner),
+        judge: Arc::new(judge),
+        capture: Arc::clone(&state.capture),
+        input: Arc::new(SendInputDriver::new()),
+        confirmer: Arc::new(ChannelConfirmer {
             slot: Arc::clone(&state.confirm),
         }),
-    );
+        launcher: Arc::clone(&state.launcher),
+        window: Arc::new(SystemForegroundWindow),
+    })
+    .with_takeover(takeover.clone());
     let cancel = CancellationToken::new();
     let handle =
         tauri::async_runtime::spawn(run_and_forward(agent, goal, mode, on_event, cancel.clone()));
-    *state.run.lock().unwrap_or_else(PoisonError::into_inner) = Some(ActiveRun { cancel, handle });
+    *state.run.lock().unwrap_or_else(PoisonError::into_inner) = Some(ActiveRun {
+        cancel,
+        handle,
+        takeover,
+        interruptible: mode == Mode::Drive,
+        started: Instant::now(),
+    });
     Ok(())
 }
 
@@ -232,6 +294,26 @@ pub fn delete_key(state: State<'_, AppState>, provider: String) -> Result<(), Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_input_stops_a_driving_run_after_the_grace_period() {
+        assert!(should_take_over(true, TAKEOVER_GRACE, false));
+    }
+
+    #[test]
+    fn user_input_is_ignored_in_the_first_moments_of_a_run() {
+        assert!(!should_take_over(true, Duration::from_millis(500), false));
+    }
+
+    #[test]
+    fn user_input_never_stops_a_run_that_only_simulates() {
+        assert!(!should_take_over(false, Duration::from_secs(60), false));
+    }
+
+    #[test]
+    fn user_input_never_stops_a_run_that_is_waiting_for_an_answer() {
+        assert!(!should_take_over(true, Duration::from_secs(60), true));
+    }
 
     #[test]
     fn only_known_providers_are_accepted() {

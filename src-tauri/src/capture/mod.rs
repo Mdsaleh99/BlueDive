@@ -1,19 +1,26 @@
 //! Taking pictures of the screen.
 //!
-//! The agent only knows the [`Capture`] trait and the [`Frame`] it returns. The real
-//! implementation ([`DxgiCapture`]) uses the Windows desktop duplication API through the
-//! `windows-capture` crate; tests use a fake.
+//! The agent only knows the [`Capture`] trait. It offers two ways to look:
+//!
+//! - [`Capture::grab`] returns a full [`Frame`] (JPEG for the model, plus a [`Thumbnail`]).
+//! - [`Capture::glance`] returns only a [`Thumbnail`]. It is far cheaper, so the agent can
+//!   poll it many times a second to notice when the screen reacts or settles.
+//!
+//! The real implementation ([`DxgiCapture`]) uses the Windows desktop duplication API through
+//! the `windows-capture` crate; tests use a fake.
 
 mod dxgi;
+mod thumbnail;
 
 use crate::geometry::ScreenMetrics;
 use async_trait::async_trait;
+use image::buffer::ConvertBuffer;
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage, codecs::jpeg::JpegEncoder};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Rgb, Rgba, codecs::jpeg::JpegEncoder};
 use std::sync::Arc;
 
 pub use dxgi::DxgiCapture;
+pub use thumbnail::Thumbnail;
 
 /// Longest side, in pixels, of the image sent to the model. Bigger screens are scaled down:
 /// models read text fine at this size and cost far less per request.
@@ -23,9 +30,6 @@ pub const MAX_LONG_EDGE: u32 = 1280;
 pub const JPEG_QUALITY: u8 = 70;
 /// The media type of [`Frame::jpeg`], as models expect to be told.
 pub const MIME_TYPE: &str = "image/jpeg";
-/// Size of the tiny grey thumbnail used to tell whether the screen changed.
-const THUMB_WIDTH: u32 = 96;
-const THUMB_HEIGHT: u32 = 60;
 
 /// Why a capture failed.
 #[derive(Debug, thiserror::Error)]
@@ -47,41 +51,43 @@ pub struct Frame {
     pub jpeg: Arc<[u8]>,
     /// Where the real monitor is and how big it is, for converting model coordinates.
     pub metrics: ScreenMetrics,
-    /// Fingerprint of the screen contents. Equal hashes mean "the screen did not change".
-    pub thumb_hash: u64,
+    /// A tiny grey picture of the screen at the moment of capture, for detecting changes.
+    pub thumbnail: Thumbnail,
 }
 
-/// Something that can take a screenshot.
+/// Something that can look at the screen.
 #[async_trait]
 pub trait Capture: Send + Sync {
-    /// Captures the primary monitor.
+    /// Captures the primary monitor in full.
     async fn grab(&self) -> Result<Frame, CaptureError>;
+
+    /// Takes a quick, cheap look at the primary monitor: only the grey [`Thumbnail`], with no
+    /// JPEG encoding. Meant for polling.
+    async fn glance(&self) -> Result<Thumbnail, CaptureError>;
 }
 
 impl Frame {
     /// Builds a frame from raw RGBA pixels of a monitor whose top-left corner is at `origin`.
+    /// The pixels are only borrowed: nothing is copied unless the image must be resized.
     pub fn from_rgba(
-        rgba: Vec<u8>,
+        rgba: &[u8],
         width: u32,
         height: u32,
         origin: (i32, i32),
     ) -> Result<Self, CaptureError> {
-        let expected = u64::from(width) * u64::from(height) * 4;
-        if width == 0 || height == 0 || rgba.len() as u64 != expected {
-            return Err(CaptureError::BadBuffer);
-        }
-        let thumb_hash = thumb_hash(&rgba, width, height);
-        let image = RgbaImage::from_raw(width, height, rgba).ok_or(CaptureError::BadBuffer)?;
+        let thumbnail = Thumbnail::from_rgba(rgba, width, height).ok_or(CaptureError::BadBuffer)?;
+        let image = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width, height, rgba)
+            .ok_or(CaptureError::BadBuffer)?;
 
+        // JPEG has no transparency, so the (always opaque) alpha channel is dropped on the way.
         let (target_width, target_height) = fit_within(width, height, MAX_LONG_EDGE);
-        let image = if (target_width, target_height) == (width, height) {
-            image
+        let rgb: ImageBuffer<Rgb<u8>, Vec<u8>> = if (target_width, target_height) == (width, height)
+        {
+            image.convert()
         } else {
-            imageops::resize(&image, target_width, target_height, FilterType::Triangle)
+            imageops::resize(&image, target_width, target_height, FilterType::Triangle).convert()
         };
 
-        // JPEG has no transparency, so drop the (always opaque) alpha channel first.
-        let rgb = DynamicImage::ImageRgba8(image).into_rgb8();
         let mut jpeg = Vec::new();
         JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
             .write_image(
@@ -100,7 +106,7 @@ impl Frame {
                 width,
                 height,
             },
-            thumb_hash,
+            thumbnail,
         })
     }
 }
@@ -115,24 +121,6 @@ fn fit_within(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     let scale =
         |side: u32| ((u64::from(side) * u64::from(max_edge)) / u64::from(longest)).max(1) as u32;
     (scale(width), scale(height))
-}
-
-/// Fingerprint of a screen: a 96x60 grid of coarse grey levels, hashed. Small changes in noise
-/// (anti-aliasing, a blinking cursor's shade) are quantised away.
-fn thumb_hash(rgba: &[u8], width: u32, height: u32) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    for ty in 0..THUMB_HEIGHT {
-        for tx in 0..THUMB_WIDTH {
-            let x = (u64::from(tx) * u64::from(width) / u64::from(THUMB_WIDTH)) as usize;
-            let y = (u64::from(ty) * u64::from(height) / u64::from(THUMB_HEIGHT)) as usize;
-            let index = (y * width as usize + x) * 4;
-            let grey =
-                (u16::from(rgba[index]) + u16::from(rgba[index + 1]) + u16::from(rgba[index + 2]))
-                    / 3;
-            ((grey >> 3) as u8).hash(&mut hasher);
-        }
-    }
-    hasher.finish()
 }
 
 #[cfg(test)]
@@ -161,17 +149,17 @@ mod tests {
     }
 
     #[test]
-    fn identical_images_have_equal_hashes_and_different_ones_differ() {
-        let a = Frame::from_rgba(solid(200, 120, 10), 200, 120, (0, 0)).unwrap();
-        let b = Frame::from_rgba(solid(200, 120, 10), 200, 120, (0, 0)).unwrap();
-        let c = Frame::from_rgba(solid(200, 120, 200), 200, 120, (0, 0)).unwrap();
-        assert_eq!(a.thumb_hash, b.thumb_hash);
-        assert_ne!(a.thumb_hash, c.thumb_hash);
+    fn identical_images_look_the_same_and_different_ones_do_not() {
+        let a = Frame::from_rgba(&solid(200, 120, 10), 200, 120, (0, 0)).unwrap();
+        let b = Frame::from_rgba(&solid(200, 120, 10), 200, 120, (0, 0)).unwrap();
+        let c = Frame::from_rgba(&solid(200, 120, 200), 200, 120, (0, 0)).unwrap();
+        assert_eq!(a.thumbnail.changed_cells(&b.thumbnail), 0);
+        assert!(a.thumbnail.changed_cells(&c.thumbnail) > 0);
     }
 
     #[test]
     fn frame_is_a_jpeg_and_keeps_real_monitor_metrics() {
-        let frame = Frame::from_rgba(solid(3200, 1600, 0), 3200, 1600, (-3200, 0)).unwrap();
+        let frame = Frame::from_rgba(&solid(3200, 1600, 0), 3200, 1600, (-3200, 0)).unwrap();
         assert_eq!(
             &frame.jpeg[..3],
             &[0xFF, 0xD8, 0xFF],
@@ -186,11 +174,11 @@ mod tests {
     #[test]
     fn wrong_buffer_size_is_an_error_not_a_panic() {
         assert!(matches!(
-            Frame::from_rgba(vec![0; 10], 200, 120, (0, 0)),
+            Frame::from_rgba(&[0; 10], 200, 120, (0, 0)),
             Err(CaptureError::BadBuffer)
         ));
         assert!(matches!(
-            Frame::from_rgba(Vec::new(), 0, 0, (0, 0)),
+            Frame::from_rgba(&[], 0, 0, (0, 0)),
             Err(CaptureError::BadBuffer)
         ));
     }

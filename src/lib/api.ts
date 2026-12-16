@@ -13,8 +13,11 @@ export type Mode = "dry-run" | "drive" | "guide";
 /** Why a run ended. */
 export type StopReason =
   | { kind: "done"; detail: string }
+  | { kind: "needsInput"; detail: string }
+  | { kind: "blocked"; detail: string }
   | { kind: "dryRunComplete" }
   | { kind: "stopped" }
+  | { kind: "userTookOver" }
   | { kind: "declined" }
   | { kind: "maxSteps" }
   | { kind: "stuck" }
@@ -41,6 +44,8 @@ export type RunEvent =
       planMs: number;
       /** Time spent performing actions. */
       actMs: number;
+      /** Time spent waiting for the screen to react and calm down after acting. */
+      settleMs: number;
     }
   | { type: "finished"; reason: StopReason };
 

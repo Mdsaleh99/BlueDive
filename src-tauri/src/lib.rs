@@ -12,10 +12,11 @@
 //! | `geometry`  | Model grid coordinates to screen pixels                      |
 //! | `safety`    | The gate every action must pass                              |
 //! | `models`    | AI model adapters (Gemini first)                             |
-//! | `capture`   | Screenshots                                                  |
+//! | `capture`   | Screenshots and cheap "did the screen change?" looks         |
 //! | `input`     | Mouse and keyboard                                           |
+//! | `quick`     | Goals that need no model ("open Notepad")                    |
 //! | `agent`     | The turn loop with hard limits                               |
-//! | `hooks`     | Esc-twice emergency stop                                     |
+//! | `hooks`     | Esc-twice stop and "the user took over" detection            |
 //! | `secrets`   | API keys in the Windows Credential Manager                   |
 //! | `session`   | Tauri commands and shared state for the interface            |
 //! | `win`       | The only place with `unsafe` (raw Windows API calls)         |
@@ -28,6 +29,7 @@ mod geometry;
 mod hooks;
 mod input;
 mod models;
+mod quick;
 mod safety;
 mod secrets;
 mod session;
@@ -36,18 +38,20 @@ mod win;
 #[cfg(test)]
 mod testing;
 
+use capture::DxgiCapture;
+use quick::WindowsLauncher;
 use secrets::KeyringStore;
 use session::AppState;
 use std::sync::Arc;
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-use win::hook::EscWatcher;
+use win::hook::InputWatcher;
 
 /// Shows or hides the main window. Bound to a global hotkey.
 const TOGGLE_SHORTCUT: &str = "Ctrl+Alt+Space";
 
-/// Keeps the Esc-twice watcher alive for the lifetime of the app; dropping it removes the hook.
-struct EscGuard(#[allow(dead_code)] EscWatcher);
+/// Keeps the input watcher alive for the lifetime of the app; dropping it removes the hooks.
+struct InputGuard(#[allow(dead_code)] InputWatcher);
 
 fn toggle_main_window(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
@@ -84,12 +88,17 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(|app| {
-            let state = AppState::new(Arc::new(KeyringStore));
+            let state = AppState::new(
+                Arc::new(KeyringStore),
+                Arc::new(DxgiCapture::new()?),
+                Arc::new(WindowsLauncher),
+            );
 
-            // Esc pressed twice stops the current run, whatever else is happening.
-            match EscWatcher::start(state.canceller()) {
+            // Esc pressed twice stops the current run, whatever else is happening. Touching the
+            // mouse or keyboard while BlueDive is driving hands control back to the user.
+            match InputWatcher::start(state.stop_handler(), state.takeover_handler()) {
                 Ok(watcher) => {
-                    app.manage(EscGuard(watcher));
+                    app.manage(InputGuard(watcher));
                 }
                 Err(error) => tracing::warn!(%error, "Esc-twice stop is unavailable"),
             }

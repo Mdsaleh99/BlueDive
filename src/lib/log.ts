@@ -44,7 +44,8 @@ function describeTiming(event: Extract<RunEvent, { type: "timing" }>): string {
   const first = event.firstActionMs === null ? "no action" : formatMs(event.firstActionMs);
   return (
     `Time: see ${formatMs(event.seeMs)} · first action ${first} · ` +
-    `model done ${formatMs(event.planMs)} · acting ${formatMs(event.actMs)}`
+    `model done ${formatMs(event.planMs)} · acting ${formatMs(event.actMs)} · ` +
+    `settle ${formatMs(event.settleMs)}`
   );
 }
 
@@ -56,6 +57,12 @@ function describeStop(reason: Extract<RunEvent, { type: "finished" }>["reason"])
       return "Dry run complete. Nothing was clicked or typed.";
     case "stopped":
       return "Stopped.";
+    case "needsInput":
+      return `BlueDive needs you: ${reason.detail}`;
+    case "blocked":
+      return `Blocked by the model's safety system: ${reason.detail}`;
+    case "userTookOver":
+      return "Stopped: you used the mouse or keyboard, so BlueDive handed control back.";
     case "declined":
       return "Stopped because the action was not approved.";
     case "maxSteps":

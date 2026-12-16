@@ -176,7 +176,10 @@ impl Input for SendInputDriver {
                 direction,
                 amount,
             } => self.scroll(metrics, *at, *direction, *amount),
-            Command::Wait { .. } | Command::Say { .. } | Command::Done { .. } => Ok(()),
+            Command::Wait { .. }
+            | Command::Say { .. }
+            | Command::Done { .. }
+            | Command::Ask { .. } => Ok(()),
         }
     }
 

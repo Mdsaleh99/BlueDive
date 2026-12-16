@@ -4,6 +4,7 @@
 //! ignore BlueDive's own key presses, so the agent can never trigger its own emergency stop.
 
 use crate::commands::Button;
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS,
@@ -15,6 +16,22 @@ use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
 
 /// Marks input as coming from BlueDive ("BLUE" in ASCII).
 pub const EVENT_TAG: usize = 0x424C_5545;
+
+/// Where BlueDive last put the pointer, packed as `x << 32 | y`. The takeover hook compares real
+/// pointer positions with it so BlueDive's own pointer moves are never mistaken for the user's.
+/// `u64::MAX` means "never moved it".
+static OWN_POINTER_POSITION: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Packs a screen position into one value. Negative coordinates (monitors left of or above the
+/// primary one) round-trip because the bits are kept as they are.
+fn pack_position(x: i32, y: i32) -> u64 {
+    (u64::from(x as u32) << 32) | u64::from(y as u32)
+}
+
+/// True if the pointer is exactly where BlueDive last moved it.
+pub fn is_own_pointer_position(x: i32, y: i32) -> bool {
+    OWN_POINTER_POSITION.load(Ordering::Relaxed) == pack_position(x, y)
+}
 
 /// Injects a batch of events. Fails if Windows accepted fewer than requested, which happens
 /// when the foreground window runs with higher privileges than BlueDive.
@@ -111,6 +128,8 @@ pub fn wheel(delta: i32, horizontal: bool) -> Result<(), String> {
 
 /// Moves the cursor to an absolute position on the virtual desktop (physical pixels).
 pub fn move_cursor(x: i32, y: i32) -> Result<(), String> {
+    // Recorded before the move, so the hook that sees the resulting event already knows it is ours.
+    OWN_POINTER_POSITION.store(pack_position(x, y), Ordering::Relaxed);
     // `SetCursorPos` can fail without setting a fresh error code, so the text Windows attaches
     // to it may be an unrelated leftover (for example a network message). Say what we know.
     // SAFETY: plain value arguments, no pointers.
@@ -121,4 +140,16 @@ pub fn move_cursor(x: i32, y: i32) -> Result<(), String> {
             e.code().0
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_pack_without_colliding() {
+        assert_ne!(pack_position(1, 2), pack_position(2, 1));
+        assert_ne!(pack_position(-1, 0), pack_position(0, -1));
+        assert_eq!(pack_position(-5, 7), pack_position(-5, 7));
+    }
 }
