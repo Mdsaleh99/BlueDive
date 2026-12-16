@@ -40,6 +40,9 @@ const CONFIRM_CHORDS: &[&[&str]] = &[
     &["ctrl", "shift", "delete"],
     &["ctrl", "enter"],
     &["ctrl", "shift", "enter"],
+    // Task Manager can end any program, and the secure attention screen can sign out or shut down.
+    &["ctrl", "shift", "esc"],
+    &["ctrl", "alt", "delete"],
 ];
 
 /// If a control's accessible name contains one of these words, clicking it needs confirmation

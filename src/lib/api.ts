@@ -30,6 +30,18 @@ export type RunEvent =
   | { type: "needsConfirm"; command: string; reason: string }
   | { type: "denied"; command: string; reason: string }
   | { type: "say"; text: string }
+  | {
+      type: "timing";
+      step: number;
+      /** Capturing and encoding the screenshot. */
+      seeMs: number;
+      /** From sending the request until the first action arrived. Null if none did. */
+      firstActionMs: number | null;
+      /** Until the model finished its whole answer. */
+      planMs: number;
+      /** Time spent performing actions. */
+      actMs: number;
+    }
   | { type: "finished"; reason: StopReason };
 
 /** Everything the interface can ask the core to do. Injectable so tests can fake it. */

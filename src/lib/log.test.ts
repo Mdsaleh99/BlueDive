@@ -20,6 +20,23 @@ describe("describeEvent", () => {
     expect(describeEvent({ type: "simulated", command: "click 5 5" })).toBe("Would do: click 5 5");
   });
 
+  it("shows where the time of a turn went in readable units", () => {
+    const line = describeEvent({
+      type: "timing",
+      step: 1,
+      seeMs: 42,
+      firstActionMs: 3700,
+      planMs: 5700,
+      actMs: 120,
+    });
+    expect(line).toBe("Time: see 42 ms · first action 3.7 s · model done 5.7 s · acting 120 ms");
+  });
+
+  it("says so when a turn produced no action", () => {
+    const line = describeEvent({ type: "timing", step: 2, seeMs: 10, firstActionMs: null, planMs: 900, actMs: 0 });
+    expect(line).toContain("no action");
+  });
+
   it("hides the planned list because each command is shown separately", () => {
     expect(describeEvent({ type: "planned", commands: ["click 1 1"] })).toBeNull();
   });

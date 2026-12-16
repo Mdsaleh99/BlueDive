@@ -9,7 +9,7 @@ mod dxgi;
 use crate::geometry::ScreenMetrics;
 use async_trait::async_trait;
 use image::imageops::{self, FilterType};
-use image::{ExtendedColorType, ImageEncoder, RgbaImage, codecs::png::PngEncoder};
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage, codecs::jpeg::JpegEncoder};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -17,7 +17,12 @@ pub use dxgi::DxgiCapture;
 
 /// Longest side, in pixels, of the image sent to the model. Bigger screens are scaled down:
 /// models read text fine at this size and cost far less per request.
-pub const MAX_LONG_EDGE: u32 = 1568;
+pub const MAX_LONG_EDGE: u32 = 1280;
+/// JPEG quality of the image sent to the model (1-100). 70 keeps UI text sharp while making the
+/// upload several times smaller than a PNG.
+pub const JPEG_QUALITY: u8 = 70;
+/// The media type of [`Frame::jpeg`], as models expect to be told.
+pub const MIME_TYPE: &str = "image/jpeg";
 /// Size of the tiny grey thumbnail used to tell whether the screen changed.
 const THUMB_WIDTH: u32 = 96;
 const THUMB_HEIGHT: u32 = 60;
@@ -38,8 +43,8 @@ pub enum CaptureError {
 /// One screenshot, ready to send to a model.
 #[derive(Debug, Clone)]
 pub struct Frame {
-    /// PNG bytes of the (possibly downscaled) image.
-    pub png: Arc<[u8]>,
+    /// JPEG bytes of the (possibly downscaled) image.
+    pub jpeg: Arc<[u8]>,
     /// Where the real monitor is and how big it is, for converting model coordinates.
     pub metrics: ScreenMetrics,
     /// Fingerprint of the screen contents. Equal hashes mean "the screen did not change".
@@ -75,18 +80,20 @@ impl Frame {
             imageops::resize(&image, target_width, target_height, FilterType::Triangle)
         };
 
-        let mut png = Vec::new();
-        PngEncoder::new(&mut png)
+        // JPEG has no transparency, so drop the (always opaque) alpha channel first.
+        let rgb = DynamicImage::ImageRgba8(image).into_rgb8();
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
             .write_image(
-                image.as_raw(),
-                image.width(),
-                image.height(),
-                ExtendedColorType::Rgba8,
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                ExtendedColorType::Rgb8,
             )
             .map_err(|e| CaptureError::Encode(e.to_string()))?;
 
         Ok(Self {
-            png: png.into(),
+            jpeg: jpeg.into(),
             metrics: ScreenMetrics {
                 origin_x: origin.0,
                 origin_y: origin.1,
@@ -144,7 +151,7 @@ mod tests {
     #[test]
     fn long_edge_is_capped_keeping_aspect_ratio() {
         let (w, h) = fit_within(3136, 1568, MAX_LONG_EDGE);
-        assert_eq!((w, h), (1568, 784));
+        assert_eq!((w, h), (1280, 640));
     }
 
     #[test]
@@ -163,11 +170,15 @@ mod tests {
     }
 
     #[test]
-    fn frame_is_a_png_and_keeps_real_monitor_metrics() {
+    fn frame_is_a_jpeg_and_keeps_real_monitor_metrics() {
         let frame = Frame::from_rgba(solid(3200, 1600, 0), 3200, 1600, (-3200, 0)).unwrap();
-        assert_eq!(&frame.png[..4], &[0x89, b'P', b'N', b'G']);
-        let decoded = image::load_from_memory(&frame.png).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (1568, 784));
+        assert_eq!(
+            &frame.jpeg[..3],
+            &[0xFF, 0xD8, 0xFF],
+            "JPEG start-of-image marker"
+        );
+        let decoded = image::load_from_memory(&frame.jpeg).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1280, 640));
         assert_eq!(frame.metrics.width, 3200);
         assert_eq!(frame.metrics.origin_x, -3200);
     }

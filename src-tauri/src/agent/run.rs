@@ -2,18 +2,20 @@
 
 use super::limits::{
     CONFIRM_TIMEOUT, FINAL_EVENT_TIMEOUT, MAX_COMMANDS_PER_TURN, MAX_STEPS, MODEL_TIMEOUT,
+    PLAN_CHANNEL_CAPACITY, SETTLE_WAIT,
 };
 use super::stuck::StuckDetector;
 use crate::capture::{Capture, Frame};
 use crate::commands::Command;
 use crate::input::Input;
-use crate::models::{ModelError, Planner, TurnRequest};
+use crate::models::{ModelError, PlanStep, Planner, TurnRequest};
 use crate::safety::{self, Ctx, Mode, Verdict};
 use async_trait::async_trait;
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Why a run ended. Sent to the interface as the final event.
@@ -39,7 +41,11 @@ pub enum StopReason {
 
 /// Progress messages for the user interface. Commands are sent as their text form.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Event {
     Step {
         n: u32,
@@ -73,6 +79,18 @@ pub enum Event {
     Say {
         text: String,
     },
+    /// Where the time of one turn went, in milliseconds.
+    Timing {
+        step: u32,
+        /// Capturing and encoding the screenshot.
+        see_ms: u64,
+        /// From sending the request until the first action arrived (upload plus thinking).
+        first_action_ms: Option<u64>,
+        /// Until the model had finished its whole answer.
+        plan_ms: u64,
+        /// Time spent performing actions.
+        act_ms: u64,
+    },
     Finished {
         reason: StopReason,
     },
@@ -92,6 +110,30 @@ pub struct Agent {
     capture: Arc<dyn Capture>,
     input: Arc<dyn Input>,
     confirmer: Arc<dyn Confirmer>,
+    /// How long to wait after acting before looking at the screen again.
+    settle_wait: Duration,
+}
+
+/// What happened during one turn.
+#[derive(Debug, Default)]
+struct TurnSummary {
+    /// Every command that was planned, in order (used to detect a stuck run).
+    lines: Vec<String>,
+    /// True if something that changes the screen was performed.
+    acted: bool,
+    /// True once the "too many actions" note was shown, so it is shown only once.
+    truncated: bool,
+    /// Time until the first step arrived.
+    first_step: Option<Duration>,
+    /// Time until the model finished its answer.
+    planning: Duration,
+    /// Time spent performing actions.
+    acting: Duration,
+}
+
+/// Whole milliseconds, saturating instead of wrapping.
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// What to do after handling one command.
@@ -122,7 +164,16 @@ impl Agent {
             capture,
             input,
             confirmer,
+            settle_wait: SETTLE_WAIT,
         }
+    }
+
+    /// Changes the pause after acting. Tests use zero so they run instantly.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_settle_wait(mut self, wait: Duration) -> Self {
+        self.settle_wait = wait;
+        self
     }
 
     /// Runs one goal to completion and returns why it ended.
@@ -161,6 +212,8 @@ impl Agent {
                 return StopReason::Stopped;
             }
 
+            // See: capture (and encode) the screen.
+            let seeing = Instant::now();
             let frame = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return StopReason::Stopped,
@@ -169,73 +222,163 @@ impl Agent {
                     Err(error) => return StopReason::CaptureError(error.to_string()),
                 },
             };
+            let see = seeing.elapsed();
 
-            let request = TurnRequest {
-                goal,
-                frame: &frame,
+            // Plan and act, overlapped: each step is performed as soon as the model finishes it.
+            let turn = match self.run_turn(goal, mode, &frame, events, cancel).await {
+                Ok(turn) => turn,
+                Err(reason) => return reason,
             };
-            let response = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return StopReason::Stopped,
-                answered = tokio::time::timeout(MODEL_TIMEOUT, self.planner.next_turn(&request, cancel)) => {
-                    match answered {
-                        Err(_) => return StopReason::ModelError("the model did not answer in time".into()),
-                        Ok(Err(ModelError::Cancelled)) => return StopReason::Stopped,
-                        Ok(Err(error)) => return StopReason::ModelError(error.to_string()),
-                        Ok(Ok(response)) => response,
-                    }
+
+            let timing = Event::Timing {
+                step,
+                see_ms: millis(see),
+                first_action_ms: turn.first_step.map(millis),
+                plan_ms: millis(turn.planning),
+                act_ms: millis(turn.acting),
+            };
+            if !emit(events, cancel, timing).await {
+                return StopReason::Stopped;
+            }
+
+            if stuck.observe(frame.thumb_hash, &turn.lines) {
+                return StopReason::Stuck;
+            }
+            // Outside drive mode nothing changes on screen, so further turns would only repeat.
+            if mode != Mode::Drive {
+                return StopReason::DryRunComplete;
+            }
+            // Give the screen a moment to react before looking at it again.
+            if turn.acted && !self.settle_wait.is_zero() {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return StopReason::Stopped,
+                    () = tokio::time::sleep(self.settle_wait) => {}
                 }
-            };
+            }
+        }
+        StopReason::MaxSteps
+    }
 
-            let mut commands = response.commands;
-            if commands.len() > MAX_COMMANDS_PER_TURN {
-                commands.truncate(MAX_COMMANDS_PER_TURN);
+    /// Runs one turn: asks the planner and performs each step it streams back, while it is
+    /// still writing. Returns what happened, or the reason the whole run must end.
+    async fn run_turn(
+        &self,
+        goal: &str,
+        mode: Mode,
+        frame: &Frame,
+        events: &mpsc::Sender<Event>,
+        cancel: &CancellationToken,
+    ) -> Result<TurnSummary, StopReason> {
+        let request = TurnRequest { goal, frame };
+        let (steps_tx, mut steps) = mpsc::channel::<PlanStep>(PLAN_CHANNEL_CAPACITY);
+        let started = Instant::now();
+        // The planner owns the sender, so `steps` closes by itself when the planner finishes.
+        let planning = self.planner.next_turn(&request, steps_tx, cancel);
+        tokio::pin!(planning);
+        let deadline = tokio::time::sleep(MODEL_TIMEOUT);
+        tokio::pin!(deadline);
+
+        let mut summary = TurnSummary::default();
+        let mut outcome: Option<Result<(), ModelError>> = None;
+
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(StopReason::Stopped),
+                () = &mut deadline => {
+                    return Err(StopReason::ModelError("the model did not answer in time".into()));
+                }
+                step = steps.recv() => {
+                    let Some(step) = step else { break };
+                    summary.first_step.get_or_insert_with(|| started.elapsed());
+                    self.run_step(step, mode, frame, &mut summary, events, cancel).await?;
+                }
+                result = &mut planning, if outcome.is_none() => {
+                    summary.planning = started.elapsed();
+                    outcome = Some(result);
+                }
+            }
+        }
+
+        let outcome = match outcome {
+            Some(result) => result,
+            // The steps channel closed before the planner reported back (it dropped its sender).
+            None => tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(StopReason::Stopped),
+                () = &mut deadline => {
+                    return Err(StopReason::ModelError("the model did not answer in time".into()));
+                }
+                result = &mut planning => result,
+            },
+        };
+        match outcome {
+            Ok(()) => Ok(summary),
+            Err(ModelError::Cancelled) => Err(StopReason::Stopped),
+            Err(error) => Err(StopReason::ModelError(error.to_string())),
+        }
+    }
+
+    /// Announces and performs the commands of one planned step.
+    async fn run_step(
+        &self,
+        step: PlanStep,
+        mode: Mode,
+        frame: &Frame,
+        summary: &mut TurnSummary,
+        events: &mpsc::Sender<Event>,
+        cancel: &CancellationToken,
+    ) -> Result<(), StopReason> {
+        let mut commands = step.commands;
+        // The whole turn shares one budget, however many steps the model splits it into.
+        let room = MAX_COMMANDS_PER_TURN.saturating_sub(summary.lines.len());
+        if commands.len() > room {
+            commands.truncate(room);
+            if !summary.truncated {
+                summary.truncated = true;
                 let note = Event::Say {
                     text: format!(
                         "The model asked for more than {MAX_COMMANDS_PER_TURN} actions; extras were skipped."
                     ),
                 };
                 if !emit(events, cancel, note).await {
-                    return StopReason::Stopped;
+                    return Err(StopReason::Stopped);
                 }
-            }
-
-            let lines: Vec<String> = commands.iter().map(ToString::to_string).collect();
-            if !emit(
-                events,
-                cancel,
-                Event::Planned {
-                    commands: lines.clone(),
-                },
-            )
-            .await
-            {
-                return StopReason::Stopped;
-            }
-            if stuck.observe(frame.thumb_hash, &lines) {
-                return StopReason::Stuck;
-            }
-
-            let turn = TurnContext {
-                mode,
-                frame: &frame,
-                model_confirm: response.confirm_reason.as_deref(),
-                events,
-                cancel,
-            };
-            for (command, line) in commands.iter().zip(&lines) {
-                match self.handle(command, line, &turn).await {
-                    Flow::Next => {}
-                    Flow::Finish(reason) => return reason,
-                }
-            }
-
-            // Outside drive mode nothing changes on screen, so further turns would only repeat.
-            if mode != Mode::Drive {
-                return StopReason::DryRunComplete;
             }
         }
-        StopReason::MaxSteps
+        if commands.is_empty() {
+            return Ok(());
+        }
+
+        let lines: Vec<String> = commands.iter().map(ToString::to_string).collect();
+        summary.lines.extend(lines.iter().cloned());
+        let planned = Event::Planned {
+            commands: lines.clone(),
+        };
+        if !emit(events, cancel, planned).await {
+            return Err(StopReason::Stopped);
+        }
+
+        let turn = TurnContext {
+            mode,
+            frame,
+            model_confirm: step.confirm_reason.as_deref(),
+            events,
+            cancel,
+        };
+        for (command, line) in commands.iter().zip(&lines) {
+            let acting = Instant::now();
+            let flow = self.handle(command, line, &turn).await;
+            if command.is_action() {
+                summary.acting += acting.elapsed();
+                summary.acted |= mode == Mode::Drive;
+            }
+            if let Flow::Finish(reason) = flow {
+                return Err(reason);
+            }
+        }
+        Ok(())
     }
 
     /// Runs one command through the safety gate and, if allowed, performs it.
@@ -378,9 +521,10 @@ async fn emit(events: &mpsc::Sender<Event>, cancel: &CancellationToken, event: E
 mod tests {
     use super::*;
     use crate::commands::{Button, Point};
-    use crate::models::TurnResponse;
+    use crate::models::PlanStep;
     use crate::testing::{
         FailingPlanner, FakeCapture, FakeConfirmer, FakeInput, HangingPlanner, ScriptedPlanner,
+        SlowFinishPlanner,
     };
 
     fn click() -> Command {
@@ -391,8 +535,8 @@ mod tests {
         }
     }
 
-    fn turn(commands: Vec<Command>) -> TurnResponse {
-        TurnResponse {
+    fn turn(commands: Vec<Command>) -> PlanStep {
+        PlanStep {
             commands,
             confirm_reason: None,
         }
@@ -412,7 +556,8 @@ mod tests {
             Arc::new(capture),
             input.clone(),
             Arc::new(FakeConfirmer { answer: approve }),
-        );
+        )
+        .with_settle_wait(Duration::ZERO);
         Rig {
             agent,
             planner,
@@ -499,8 +644,8 @@ mod tests {
         );
         let (reason, _) = run(&rig, Mode::Drive).await;
         assert_eq!(reason, StopReason::Stuck);
-        // The third identical turn is rejected before it runs.
-        assert_eq!(rig.input.performed().len(), 2);
+        // The third identical turn is noticed as soon as it has been planned.
+        assert_eq!(rig.input.performed().len(), 3);
     }
 
     #[tokio::test]
@@ -573,7 +718,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_models_own_confirmation_request_is_honoured() {
-        let flagged = TurnResponse {
+        let flagged = PlanStep {
             commands: vec![click()],
             confirm_reason: Some("sure?".into()),
         };
@@ -656,5 +801,59 @@ mod tests {
             }
         );
         assert_eq!(reason, StopReason::Stopped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acts_on_the_first_step_while_the_model_is_still_writing() {
+        let input = Arc::new(FakeInput::default());
+        let agent = Agent::new(
+            Arc::new(SlowFinishPlanner(turn(vec![click()]))),
+            Arc::new(FakeCapture::changing()),
+            input.clone(),
+            Arc::new(FakeConfirmer { answer: true }),
+        )
+        .with_settle_wait(Duration::ZERO);
+        let (tx, _rx) = mpsc::channel(64);
+        let cancel = CancellationToken::new();
+        let canceller = cancel.clone();
+        let watched = input.clone();
+        // The planner never finishes its reply; the click must still happen.
+        let (reason, ()) = tokio::join!(agent.run("goal", Mode::Drive, &tx, &cancel), async move {
+            while watched.performed().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            canceller.cancel();
+        });
+        assert_eq!(reason, StopReason::Stopped);
+        assert_eq!(input.performed(), vec!["click 10 10".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn each_turn_reports_where_the_time_went() {
+        let rig = rig(
+            ScriptedPlanner::once(vec![
+                turn(vec![click()]),
+                turn(vec![Command::Done {
+                    summary: String::new(),
+                }]),
+            ]),
+            FakeCapture::changing(),
+            true,
+        );
+        let (_, events) = run(&rig, Mode::Drive).await;
+        let timings: Vec<&Event> = events
+            .iter()
+            .filter(|e| matches!(e, Event::Timing { .. }))
+            .collect();
+        // Turn 1 finished normally and reported; turn 2 ended the run with `done` before it could.
+        assert_eq!(timings.len(), 1);
+        assert!(matches!(
+            timings[0],
+            Event::Timing {
+                step: 1,
+                first_action_ms: Some(_),
+                ..
+            }
+        ));
     }
 }

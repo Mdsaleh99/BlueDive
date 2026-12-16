@@ -5,7 +5,8 @@
 //! silently dropping the command.
 
 use super::{
-    Button, Command, Direction, MAX_CHORD_KEYS, MAX_SCROLL_AMOUNT, MAX_TEXT_LEN, MAX_WAIT_MS, Point,
+    Button, Command, Direction, MAX_CHORD_KEYS, MAX_SCROLL_AMOUNT, MAX_TEXT_LEN, MAX_WAIT_MS,
+    Point, canonical_key,
 };
 
 /// Why a line could not be turned into a [`Command`].
@@ -123,18 +124,14 @@ fn parse_scroll(rest: &str) -> Result<Command, ParseError> {
 }
 
 fn parse_press(rest: &str) -> Result<Command, ParseError> {
-    let keys: Vec<String> = rest.split('+').map(|k| k.trim().to_lowercase()).collect();
-    if keys.len() > MAX_CHORD_KEYS {
+    let names: Vec<&str> = rest.split('+').map(str::trim).collect();
+    if names.len() > MAX_CHORD_KEYS {
         return Err(ParseError::TooLarge);
     }
-    for key in &keys {
-        let valid = !key.is_empty()
-            && key.len() <= 16
-            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !valid {
-            return Err(ParseError::BadKey(key.clone()));
-        }
-    }
+    let keys = names
+        .iter()
+        .map(|name| canonical_key(name).ok_or_else(|| ParseError::BadKey((*name).to_string())))
+        .collect::<Result<Vec<String>, ParseError>>()?;
     Ok(Command::Press { keys })
 }
 

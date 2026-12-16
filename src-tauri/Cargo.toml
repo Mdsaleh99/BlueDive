@@ -24,7 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-util = "0.7.20"
-reqwest = { version = "0.13.5", features = ["json"] }
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
 async-trait = "0.1.92"
 thiserror = "2.0.21"
 url = "2.5.9"
@@ -32,12 +32,23 @@ secrecy = "0.10.3"
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
 windows-capture = "2.0.1"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 base64 = "0.23.1"
 keyring = "4.2.0"
 windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_LibraryLoader"] }
 tauri-plugin-store = "2"
+eventsource-stream = "0.2.3"
+futures-util = "0.3.34"
 
+
+# Development builds are used to try the app on a real screen, so heavy dependency code
+# (image resizing, JPEG encoding) must not run unoptimised: at opt-level 0 it took seconds per
+# screenshot. Our own code stays quick to compile and easy to debug.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

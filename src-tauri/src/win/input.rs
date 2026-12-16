@@ -111,6 +111,14 @@ pub fn wheel(delta: i32, horizontal: bool) -> Result<(), String> {
 
 /// Moves the cursor to an absolute position on the virtual desktop (physical pixels).
 pub fn move_cursor(x: i32, y: i32) -> Result<(), String> {
+    // `SetCursorPos` can fail without setting a fresh error code, so the text Windows attaches
+    // to it may be an unrelated leftover (for example a network message). Say what we know.
     // SAFETY: plain value arguments, no pointers.
-    unsafe { SetCursorPos(x, y) }.map_err(|e| e.to_string())
+    unsafe { SetCursorPos(x, y) }.map_err(|e| {
+        format!(
+            "Windows would not move the pointer (code {:#010x}). A window that runs as \
+             administrator, such as Task Manager, may be in front and blocking input.",
+            e.code().0
+        )
+    })
 }

@@ -21,10 +21,12 @@
 //! (which builds commands directly), so unused-code warnings are silenced for this module.
 #![allow(dead_code, unused_imports)]
 
+mod keys;
 mod parse;
 
 use std::fmt;
 
+pub use keys::canonical_key;
 pub use parse::{ParseError, parse_line};
 
 /// Longest text a single `type`, `say` or `done` command may carry (in bytes).

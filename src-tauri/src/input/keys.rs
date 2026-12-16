@@ -1,7 +1,12 @@
 //! Key names (as written in `press ctrl+s`) to Windows virtual-key codes.
 
+use crate::commands::canonical_key;
+
 /// Looks up a lowercase key name. Returns `None` for names we do not support.
 pub fn vk_code(name: &str) -> Option<u16> {
+    // Accept any spelling a model might use (`Control`, `super_l`, `Return`, ...).
+    let canonical = canonical_key(name)?;
+    let name = canonical.as_str();
     // Single letters and digits: the virtual-key code equals the uppercase ASCII code.
     let mut chars = name.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
@@ -66,6 +71,13 @@ mod tests {
         assert_eq!(vk_code("f1"), Some(0x70));
         assert_eq!(vk_code("f12"), Some(0x7B));
         assert_eq!(vk_code("f25"), None);
+    }
+
+    #[test]
+    fn model_spellings_resolve_to_the_same_keys() {
+        assert_eq!(vk_code("super_l"), Some(0x5B));
+        assert_eq!(vk_code("Control"), Some(0x11));
+        assert_eq!(vk_code("Return"), Some(0x0D));
     }
 
     #[test]

@@ -8,23 +8,24 @@ use crate::capture::{Capture, CaptureError, Frame};
 use crate::commands::Command;
 use crate::geometry::ScreenMetrics;
 use crate::input::{Input, InputError};
-use crate::models::{ModelError, Planner, TurnRequest, TurnResponse};
+use crate::models::{ModelError, PlanStep, Planner, TurnRequest};
 use async_trait::async_trait;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// A planner that replays scripted turns, then either repeats a command list or says "done".
 pub struct ScriptedPlanner {
-    turns: Mutex<VecDeque<TurnResponse>>,
+    turns: Mutex<VecDeque<PlanStep>>,
     repeat: Option<Vec<Command>>,
     calls: AtomicUsize,
 }
 
 impl ScriptedPlanner {
     /// Plays `turns` once, then answers `done`.
-    pub fn once(turns: Vec<TurnResponse>) -> Self {
+    pub fn once(turns: Vec<PlanStep>) -> Self {
         Self {
             turns: Mutex::new(turns.into()),
             repeat: None,
@@ -52,21 +53,20 @@ impl Planner for ScriptedPlanner {
     async fn next_turn(
         &self,
         _: &TurnRequest<'_>,
+        out: mpsc::Sender<PlanStep>,
         _: &CancellationToken,
-    ) -> Result<TurnResponse, ModelError> {
+    ) -> Result<(), ModelError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(turn) = self.turns.lock().unwrap().pop_front() {
-            return Ok(turn);
-        }
-        let commands = self.repeat.clone().unwrap_or_else(|| {
-            vec![Command::Done {
-                summary: "script finished".into(),
-            }]
-        });
-        Ok(TurnResponse {
-            commands,
+        let scripted = self.turns.lock().unwrap().pop_front();
+        let step = scripted.unwrap_or_else(|| PlanStep {
+            commands: self.repeat.clone().unwrap_or_else(|| {
+                vec![Command::Done {
+                    summary: "script finished".into(),
+                }]
+            }),
             confirm_reason: None,
-        })
+        });
+        out.send(step).await.map_err(|_| ModelError::Cancelled)
     }
 }
 
@@ -78,8 +78,9 @@ impl Planner for FailingPlanner {
     async fn next_turn(
         &self,
         _: &TurnRequest<'_>,
+        _: mpsc::Sender<PlanStep>,
         _: &CancellationToken,
-    ) -> Result<TurnResponse, ModelError> {
+    ) -> Result<(), ModelError> {
         Err(ModelError::Status {
             status: 500,
             body: "boom".into(),
@@ -95,8 +96,28 @@ impl Planner for HangingPlanner {
     async fn next_turn(
         &self,
         _: &TurnRequest<'_>,
+        _: mpsc::Sender<PlanStep>,
         _: &CancellationToken,
-    ) -> Result<TurnResponse, ModelError> {
+    ) -> Result<(), ModelError> {
+        std::future::pending().await
+    }
+}
+
+/// A planner that sends one step and then keeps "writing" forever, like a model that has
+/// decided on its first action but has not finished its reply.
+pub struct SlowFinishPlanner(pub PlanStep);
+
+#[async_trait]
+impl Planner for SlowFinishPlanner {
+    async fn next_turn(
+        &self,
+        _: &TurnRequest<'_>,
+        out: mpsc::Sender<PlanStep>,
+        _: &CancellationToken,
+    ) -> Result<(), ModelError> {
+        out.send(self.0.clone())
+            .await
+            .map_err(|_| ModelError::Cancelled)?;
         std::future::pending().await
     }
 }
@@ -127,9 +148,9 @@ impl FakeCapture {
 impl Capture for FakeCapture {
     async fn grab(&self) -> Result<Frame, CaptureError> {
         let n = self.counter.fetch_add(1, Ordering::SeqCst);
-        let png: Arc<[u8]> = Arc::from(Vec::<u8>::new());
+        let jpeg: Arc<[u8]> = Arc::from(Vec::<u8>::new());
         Ok(Frame {
-            png,
+            jpeg,
             metrics: ScreenMetrics {
                 origin_x: 0,
                 origin_y: 0,

@@ -28,9 +28,24 @@ export function describeEvent(event: RunEvent): string | null {
       return `Blocked (${event.reason}): ${event.command}`;
     case "say":
       return event.text;
+    case "timing":
+      return describeTiming(event);
     case "finished":
       return describeStop(event.reason);
   }
+}
+
+/** Formats milliseconds as "250 ms" or "1.4 s". */
+function formatMs(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+function describeTiming(event: Extract<RunEvent, { type: "timing" }>): string {
+  const first = event.firstActionMs === null ? "no action" : formatMs(event.firstActionMs);
+  return (
+    `Time: see ${formatMs(event.seeMs)} · first action ${first} · ` +
+    `model done ${formatMs(event.planMs)} · acting ${formatMs(event.actMs)}`
+  );
 }
 
 function describeStop(reason: Extract<RunEvent, { type: "finished" }>["reason"]): string {

@@ -25,7 +25,7 @@ use url::Url;
 const PROVIDER_GEMINI: &str = "gemini";
 /// Model used when the interface does not name one. Confirmed (or changed) by the live contract
 /// test in `tests/gemini_contract.rs`.
-const DEFAULT_MODEL: &str = "gemini-3.5-flash";
+const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 /// Longest goal accepted from the interface.
 const MAX_GOAL_LEN: usize = 2_000;
 /// Events buffered between the agent and the interface. Bounded on purpose (see the agent).
@@ -165,7 +165,7 @@ pub async fn start_run(
 
     let agent = Agent::new(
         Arc::new(planner),
-        Arc::new(DxgiCapture),
+        Arc::new(DxgiCapture::new()?),
         Arc::new(SendInputDriver::new()),
         Arc::new(ChannelConfirmer {
             slot: Arc::clone(&state.confirm),
