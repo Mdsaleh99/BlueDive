@@ -1,8 +1,8 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/BlueDive/Darkversion/bluedive-fullLogo-transparentBG-png.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/BlueDive/Lightversion/bluedive-fullLogo-transparentBG-png.png">
-    <img src="docs/BlueDive/Lightversion/bluedive-fullLogo-transparentBG-png.png" alt="BlueDive" width="360">
+    <source media="(prefers-color-scheme: dark)" srcset="public/bluedive-logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="public/bluedive-logo-light.png">
+    <img src="public/bluedive-logo-light.png" alt="BlueDive" width="360">
   </picture>
 </h1>
 
@@ -54,7 +54,7 @@ Models are plug-in adapters behind one interface. Gemini is done; the rest are p
 ## How it works
 
 <p align="center">
-  <img src="docs/assets/bluedive-how-it-works.png" alt="How BlueDive works: your goal and the screen feed a planner model that writes one action at a time. A second small call checks whether the goal is already reached. Each action passes the safety gate, which blocks secrets and terminals and asks you before anything irreversible, and then the executor moves the mouse and keyboard. BlueDive waits for the screen to settle and looks again. Press Esc twice to stop, or touch the mouse or keyboard to take over.">
+  <img src="public/bluedive-how-it-works.png" alt="How BlueDive works: your goal and the screen feed a planner model that writes one action at a time. A second small call checks whether the goal is already reached. Each action passes the safety gate, which blocks secrets and terminals and asks you before anything irreversible, and then the executor moves the mouse and keyboard. BlueDive waits for the screen to settle and looks again. Press Esc twice to stop, or touch the mouse or keyboard to take over.">
 </p>
 
 ```mermaid
@@ -134,7 +134,7 @@ src-tauri/src/        Rust core
   models/             model adapters (Gemini) and the progress check
   quick/              goals that need no model
   safety/             the safety gate and its rules
-docs/                 logos and the README diagram
+public/               logos and the README diagram (also served by the app)
 .github/              CI, issue and pull request templates
 ```
 

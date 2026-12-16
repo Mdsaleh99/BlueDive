@@ -23,10 +23,7 @@ dist-ssr
 *.sln
 *.sw?
 
-# Design plans stay private; the logos and README diagram are public.
-docs/*
-!docs/BlueDive/
-!docs/assets/
+docs
 # secrets
 .env
 .env.*
