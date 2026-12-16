@@ -19,6 +19,17 @@
 
 <p align="center"><b>An open-source computer-use agent for Windows. Say what you want, and it does it on your screen.</b></p>
 
+<!--
+  DEMO VIDEO PLACEHOLDER.
+  To add the video: edit this README on github.com, drag the .mp4 file (under 10 MB) into the
+  editor, and GitHub inserts a URL like https://github.com/user-attachments/assets/<id>.
+  Paste that URL on a line of its own here, and delete the placeholder paragraph below.
+-->
+<p align="center">
+  <b>🎬 Demo video coming soon</b><br>
+  <sub>A short clip of BlueDive opening an app and typing for you will go here.</sub>
+</p>
+
 BlueDive looks at your screen, decides what to click or type, checks the result, and keeps going until the job is done. You bring your own model key, nothing is sent to a BlueDive server (there isn't one), and you can stop it at any moment.
 
 It is an independent project in the spirit of desktop agents such as OpenAI's Skydive. It is not affiliated with, or endorsed by, OpenAI, Google, or any other model provider.
