@@ -173,8 +173,12 @@ impl Session {
             Ok(mut frame) => {
                 let buffer = frame.buffer().map_err(backend)?;
                 let (width, height, format) = (buffer.width(), buffer.height(), buffer.format());
+                // Reuse the previous frame's allocation: this runs on every settle poll, and a
+                // fresh multi-megabyte buffer each time would only churn memory.
+                let mut rgba = self.latest.take().map(|old| old.rgba).unwrap_or_default();
                 let mut scratch = Vec::new();
-                let mut rgba = buffer.as_nopadding_buffer(&mut scratch).to_vec();
+                rgba.clear();
+                rgba.extend_from_slice(buffer.as_nopadding_buffer(&mut scratch));
                 if format == DxgiDuplicationFormat::Bgra8 {
                     // Swap blue and red so the bytes are RGBA.
                     for pixel in rgba.as_chunks_mut::<4>().0.iter_mut() {

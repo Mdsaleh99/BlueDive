@@ -26,6 +26,8 @@ export function useRun(api: Api = tauriApi) {
   const [error, setError] = useState<string | null>(null);
 
   const nextId = useRef(0);
+  /** Identifies the current run, so events that arrive late from an older run are ignored. */
+  const currentRun = useRef(0);
   const runningRef = useRef(false);
   const setRunningBoth = useCallback((value: boolean) => {
     runningRef.current = value;
@@ -52,8 +54,11 @@ export function useRun(api: Api = tauriApi) {
       setError(null);
       setConfirm(null);
       setRunningBoth(true);
+      const run = ++currentRun.current;
       try {
-        await api.startRun(goal, mode, handleEvent);
+        await api.startRun(goal, mode, (event) => {
+          if (run === currentRun.current) handleEvent(event);
+        });
       } catch (e) {
         setError(String(e));
         setRunningBoth(false);
