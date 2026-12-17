@@ -39,6 +39,13 @@ windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_Input
 tauri-plugin-store = "2"
 eventsource-stream = "0.2.3"
 futures-util = "0.3.34"
+cpal = "0.18.2"
+ringbuf = "0.6.0"
+rubato = "5.1.1"
+earshot = "2.0.0"
+hound = "3.5.1"
+hf-hub = "1.0.0"
+transcribe-rs = { version = "0.3.12", features = ["onnx", "whisper-cpp"] }
 
 
 # Development builds are used to try the app on a real screen, so heavy dependency code
@@ -46,9 +53,15 @@ futures-util = "0.3.34"
 # screenshot. Our own code stays quick to compile and easy to debug.
 [profile.dev]
 opt-level = 1
+# Line numbers in backtraces, without the full debug info. Full debug info made the build
+# folder grow past 20 GB, because every crate keeps a large .pdb file for each build kind
+# (check, clippy, tauri dev).
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+# Nobody steps through dependency code, so it needs no debug info at all.
+debug = false
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

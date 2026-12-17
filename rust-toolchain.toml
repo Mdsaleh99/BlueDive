@@ -1,0 +1,8 @@
+# Pinned to Rust 1.99 on purpose. Rust 1.100 changed the layout of Cargo's build folder, and the
+# `ort-sys` build script (ONNX Runtime, used by the local speech models) still assumes the old
+# layout, so on 1.100 it cannot copy DirectML.dll next to the program. Remove this file once
+# `transcribe-rs` supports an `ort` release that handles the new layout.
+[toolchain]
+channel = "1.99"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
