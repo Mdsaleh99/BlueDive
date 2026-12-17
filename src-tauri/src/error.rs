@@ -17,6 +17,8 @@ pub enum AppError {
     Input(#[from] crate::input::InputError),
     #[error("secret store: {0}")]
     Secret(#[from] crate::secrets::SecretError),
+    #[error("voice: {0}")]
+    Voice(#[from] crate::voice::VoiceError),
     #[error("{0}")]
     Message(String),
 }

@@ -1,0 +1,26 @@
+//! Voice input: speaking a goal instead of typing it.
+//!
+//! The user either holds a hotkey (push-to-talk) or turns on hands-free mode. The microphone is
+//! read only while one of those is active, the audio is cleaned and cut into phrases, and a
+//! speech-to-text engine turns each phrase into words. The words then go to the Dock exactly as
+//! if they had been typed, so voice can never skip the safety gate, the dry-run default or the
+//! Drive consent.
+//!
+//! Audio and transcripts live in memory only. They are never written to a file or a log, and the
+//! `Debug` output of every type that holds them shows sizes, not content.
+//!
+//! Module map:
+//!
+//! | Module     | Responsibility                                                    |
+//! |------------|-------------------------------------------------------------------|
+//! | `audio`    | The audio and text types that move through the pipeline           |
+//! | `error`    | One error type for everything voice can fail at                   |
+//! | `settings` | What the user chose in Settings > Voice                           |
+
+mod audio;
+mod error;
+mod settings;
+
+pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
+pub use error::VoiceError;
+pub use settings::{SpeechEngineChoice, VoiceSettings, load_voice_settings, save_voice_settings};

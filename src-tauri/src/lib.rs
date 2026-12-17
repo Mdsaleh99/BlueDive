@@ -20,6 +20,7 @@
 //! | `overlay`   | The Dock: animated logo and status pill on top of the screen |
 //! | `secrets`   | API keys in the Windows Credential Manager                   |
 //! | `session`   | Tauri commands and shared state for the interface            |
+//! | `voice`     | Speaking a goal: microphone, speech-to-text, wake word       |
 //! | `win`       | The only place with `unsafe` (raw Windows API calls)         |
 
 mod agent;
@@ -35,6 +36,14 @@ mod quick;
 mod safety;
 mod secrets;
 mod session;
+// Voice is built up task by task; it is wired into the app in the "connect voice" task, and
+// this attribute (which then fails to compile as unfulfilled) is removed there.
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "voice is not connected to the app yet"
+)]
+mod voice;
 mod win;
 
 #[cfg(test)]
