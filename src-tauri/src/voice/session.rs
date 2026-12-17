@@ -156,7 +156,8 @@ impl LevelThrottle {
 
 /// How a listening loop ended.
 enum Ending {
-    /// Stopped from outside; nothing is reported.
+    /// Stopped from outside (Stop button, Esc twice, the stop phrase). The Dock is told, so it
+    /// stops showing "Listening" and the hands-free button turns off.
     Stopped,
     /// Finished with an outcome to report.
     Finished(VoiceOutcome),
@@ -555,7 +556,7 @@ async fn run_session(
     };
 
     match listener.listen(&release, &mut results).await {
-        Ending::Stopped => {}
+        Ending::Stopped => (dependencies.outcomes)(VoiceOutcome::HandsFreeEnded),
         Ending::Finished(outcome) => {
             // Whether the goal needs the model is decided before the words are handed over.
             let used_model = match &outcome {
@@ -888,6 +889,18 @@ mod tests {
         assert!(h.controller.is_active());
         assert_eq!(h.next_outcome().await, VoiceOutcome::HandsFreeEnded);
         assert!(h.microphone_closed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopping_from_outside_tells_the_dock_listening_is_over() {
+        let mut h = harness(
+            ScriptOptions::playing(Vec::new()),
+            SequenceEngine::new(&[], false),
+        );
+        h.controller.begin_hold_to_talk();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(h.controller.stop_everything());
+        assert_eq!(h.next_outcome().await, VoiceOutcome::HandsFreeEnded);
     }
 
     #[tokio::test(start_paused = true)]
