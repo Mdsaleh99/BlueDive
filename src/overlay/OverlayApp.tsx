@@ -1,16 +1,18 @@
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Text } from "@radix-ui/themes";
 import { VisuallyHidden } from "radix-ui";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmControls, CountdownLine } from "./ConfirmControls";
 import { Logo } from "./Logo";
 import { PromptPill } from "./PromptPill";
 import { StatusPill } from "./StatusPill";
 import { StopButton } from "./StopButton";
 import {
+  DOCK_RUN_MODE,
   answerConfirmation,
   hideOverlayWindow,
   openDashboard,
+  readReviewSeconds,
   startRunFromDock,
   stopRun,
 } from "./overlayCommands";
@@ -18,7 +20,10 @@ import type { OverlayStatus } from "./overlayStatus";
 import { announcementFor, dismissDelayMilliseconds, isStoppable } from "./statusModel";
 import { useCountdown } from "./useCountdown";
 import { useElapsedSeconds } from "./useElapsedSeconds";
+import { useHandsFreeMode } from "./useHandsFreeMode";
+import { useMicrophoneLevel } from "./useMicrophoneLevel";
 import { useOverlayStatus } from "./useOverlayStatus";
+import { useTranscriptReview } from "./useTranscriptReview";
 
 /**
  * The status overlay ("the Dock"): the animated BlueDive logo with a status pill under it.
@@ -76,6 +81,20 @@ export function OverlayApp() {
     }
   };
 
+  // Spoken words are reviewed (Drive only) and then started exactly like typed ones.
+  const review = useTranscriptReview({
+    mode: DOCK_RUN_MODE,
+    readReviewSeconds,
+    submitGoal: (goal) => void handleGoalSubmit(goal),
+  });
+  const handsFree = useHandsFreeMode();
+  const voiceLevel = useMicrophoneLevel();
+
+  // A failed hands-free command is told to the user like any other failed command.
+  useEffect(() => {
+    if (handsFree.problem !== null) setCommandProblem(handsFree.problem);
+  }, [handsFree.problem]);
+
   const handleDashboardClick = () =>
     runCoreCommand(openDashboard, "Could not open the dashboard.");
 
@@ -118,6 +137,8 @@ export function OverlayApp() {
             <motion.main
               key="dock"
               className="dock"
+              data-listening={shownStatus.state === "listening"}
+              style={{ "--dock-voice-level": voiceLevel } as CSSProperties}
               initial={{ opacity: 0, scale: 0.92, y: -8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.94, y: -6 }}
@@ -130,6 +151,10 @@ export function OverlayApp() {
                     onSubmitGoal={(goal) => void handleGoalSubmit(goal)}
                     onOpenDashboard={() => void handleDashboardClick()}
                     onDismiss={() => void handleDismiss()}
+                    review={review}
+                    isHandsFreeOn={handsFree.isHandsFreeOn}
+                    onStartHandsFree={() => void handsFree.startHandsFree()}
+                    onStopHandsFree={() => void handsFree.stopHandsFree()}
                   />
                   {commandProblem !== null && (
                     <Text role="alert" size="1" color="red" className="dock-problem">
