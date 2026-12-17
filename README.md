@@ -56,7 +56,7 @@ Models are plug-in adapters behind one interface. Gemini is done; the rest are p
 
 | Provider | Status | Notes |
 | --- | --- | --- |
-| Google Gemini | ✅ Available | Computer use through the Interactions API with a plain [AI Studio](https://aistudio.google.com/) key. Default model `gemini-3.5-flash`. |
+| Google Gemini | ✅ Available | Computer use through the Interactions API with a plain [AI Studio](https://aistudio.google.com/) key. Default model `gemini-3.5-flash-lite`. |
 | OpenAI | 🔜 Coming soon | |
 | Anthropic | 🔜 Coming soon | |
 | OpenRouter | 🔜 Coming soon | |

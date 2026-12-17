@@ -29,8 +29,10 @@ use url::Url;
 /// interface cannot create arbitrary Credential Manager entries.
 pub(crate) const PROVIDER_GEMINI: &str = "gemini";
 /// Model that plans the actions when the interface does not name one. It accepts the
-/// computer-use tool on the live API (see `docs/gemini-contract.md`).
-const DEFAULT_MODEL: &str = "gemini-3.5-flash";
+/// computer-use tool on the live API (see `docs/gemini-contract.md`). The flash-lite model is the
+/// default because it answered in seconds while plain `gemini-3.5-flash` stalled for minutes on
+/// the same trivial request when this was measured; any model can still be named by the caller.
+const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 /// Model that answers the small "is the goal already reached?" question. It is a quick yes/no,
 /// so the cheapest model is the right one whatever model plans the actions.
 pub(crate) const PROGRESS_MODEL: &str = "gemini-3.5-flash-lite";
