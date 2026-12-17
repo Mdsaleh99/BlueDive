@@ -4,13 +4,13 @@
 //! confirmation) and the Tauri commands the web view can call. It contains no agent logic: it
 //! only wires the interface to [`crate::agent`].
 
-use crate::agent::{Agent, AgentParts, Confirmer, Event, Takeover};
+use crate::agent::{Agent, AgentParts, Confirmer, Event, Stepper, Takeover};
 use crate::capture::Capture;
 use crate::error::AppError;
 use crate::input::SendInputDriver;
 use crate::models::gemini::GeminiPlanner;
 use crate::models::{GeminiConnection, GeminiJudge, ModelError, SharedConnection};
-use crate::overlay::{DockClearingInput, OverlayStatus, OverlayWindow};
+use crate::overlay::{CompanionPreview, DockClearingInput, OverlayStatus, OverlayWindow};
 use crate::quick::AppLauncher;
 use crate::safety::Mode;
 use crate::secrets::SecretStore;
@@ -69,6 +69,22 @@ impl ActiveRun {
     }
 }
 
+/// Whether the user has agreed, in this session of the app, to let BlueDive click and type for
+/// real. The agreement is asked for in the dashboard. The core keeps the answer and checks it for
+/// every run, so no window can start a Drive run on its own say-so.
+#[derive(Debug, Default)]
+struct DriveConsent(AtomicBool);
+
+impl DriveConsent {
+    fn grant(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_granted(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 type RunSlot = Arc<Mutex<Option<ActiveRun>>>;
 type ConfirmSlot = Arc<Mutex<Option<oneshot::Sender<bool>>>>;
 
@@ -82,8 +98,13 @@ pub struct AppState {
     voice: Arc<dyn VoiceStop>,
     /// One Gemini connection reused by every run, so the secure handshake is not repeated.
     connection: SharedConnection,
+    drive_consent: DriveConsent,
+    /// Held while a run is being started, so two goals arriving together cannot both claim the
+    /// run slot (the loser would keep running with no way to stop it).
+    start_lock: tokio::sync::Mutex<()>,
     run: RunSlot,
     confirm: ConfirmSlot,
+    step: ConfirmSlot,
 }
 
 impl AppState {
@@ -99,8 +120,11 @@ impl AppState {
             launcher,
             voice,
             connection: SharedConnection::default(),
+            drive_consent: DriveConsent::default(),
+            start_lock: tokio::sync::Mutex::new(()),
             run: Arc::default(),
             confirm: Arc::default(),
+            step: Arc::default(),
         }
     }
 
@@ -204,6 +228,30 @@ fn cancel_current(run: &RunSlot) -> bool {
     }
 }
 
+/// Waits until the interface sends a yes or a no through `slot`. Cancelling counts as no, and
+/// the slot is always left empty afterwards.
+async fn wait_for_answer(slot: &ConfirmSlot, cancel: &CancellationToken) -> bool {
+    let (sender, receiver) = oneshot::channel();
+    // Replacing an older sender (there should never be one) makes its waiter see `false`.
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+    let answer = tokio::select! {
+        biased;
+        () = cancel.cancelled() => false,
+        answer = receiver => answer.unwrap_or(false),
+    };
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    answer
+}
+
+/// Hands the answer of a button press to whoever is waiting for it. Nobody waiting is fine:
+/// the agent may have timed out in the meantime.
+fn deliver_answer(slot: &ConfirmSlot, answer: bool) {
+    let sender = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(sender) = sender {
+        let _ = sender.send(answer);
+    }
+}
+
 /// Asks the user through the interface: the agent emits `needsConfirm`, then waits here until
 /// the interface calls [`answer_confirm`].
 struct ChannelConfirmer {
@@ -213,16 +261,20 @@ struct ChannelConfirmer {
 #[async_trait]
 impl Confirmer for ChannelConfirmer {
     async fn confirm(&self, _command: &str, _reason: &str, cancel: &CancellationToken) -> bool {
-        let (sender, receiver) = oneshot::channel();
-        // Replacing an older sender (there should never be one) makes its waiter see `false`.
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
-        let answer = tokio::select! {
-            biased;
-            () = cancel.cancelled() => false,
-            answer = receiver => answer.unwrap_or(false),
-        };
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        answer
+        wait_for_answer(&self.slot, cancel).await
+    }
+}
+
+/// Waits for Next in the one-step-at-a-time mode: the agent emits `needsStep`, then waits here
+/// until the interface calls [`answer_step`].
+struct ChannelStepper {
+    slot: ConfirmSlot,
+}
+
+#[async_trait]
+impl Stepper for ChannelStepper {
+    async fn wait_for_next(&self, _command: &str, cancel: &CancellationToken) -> bool {
+        wait_for_answer(&self.slot, cancel).await
     }
 }
 
@@ -259,6 +311,18 @@ async fn run_and_forward(
     let _ = forwarder.await;
 }
 
+/// Records that the user accepted the Drive mode warning in the dashboard.
+#[tauri::command]
+pub fn grant_drive_consent(state: State<'_, AppState>) {
+    state.drive_consent.grant();
+}
+
+/// Whether Drive mode has been agreed to, so the Dock can offer it.
+#[tauri::command]
+pub fn is_drive_consented(state: State<'_, AppState>) -> bool {
+    state.drive_consent.is_granted()
+}
+
 /// Starts a run. Any run already in progress is stopped first.
 #[tauri::command]
 pub async fn start_run(
@@ -281,6 +345,12 @@ pub async fn start_run(
         )));
     }
 
+    if mode == Mode::Drive && !state.drive_consent.is_granted() {
+        return Err(AppError::Message(
+            "Drive mode needs your agreement first. Turn it on in the dashboard.".into(),
+        ));
+    }
+
     let key = state
         .secrets
         .get(PROVIDER_GEMINI)?
@@ -294,10 +364,13 @@ pub async fn start_run(
     let planner = GeminiPlanner::new(Arc::clone(&connection), model);
     let judge = GeminiJudge::new(connection, PROGRESS_MODEL);
 
+    // From here until the new run is in the slot, no other start may begin. A second goal waits,
+    // then stops this run and replaces it, as intended.
+    let _starting = state.start_lock.lock().await;
     state.stop_and_wait().await;
 
     let takeover = Takeover::default();
-    let overlay = OverlayWindow::new(app);
+    let overlay = OverlayWindow::new(app.clone());
     let agent = Agent::new(AgentParts {
         planner: Arc::new(planner),
         judge: Arc::new(judge),
@@ -310,8 +383,12 @@ pub async fn start_run(
         confirmer: Arc::new(ChannelConfirmer {
             slot: Arc::clone(&state.confirm),
         }),
+        stepper: Arc::new(ChannelStepper {
+            slot: Arc::clone(&state.step),
+        }),
         launcher: Arc::clone(&state.launcher),
         window: Arc::new(SystemForegroundWindow),
+        preview: Arc::new(CompanionPreview::new(app)),
     })
     .with_takeover(takeover.clone());
     let cancel = CancellationToken::new();
@@ -352,15 +429,13 @@ pub fn stop_run(state: State<'_, AppState>) {
 /// Delivers the user's yes or no to a pending confirmation.
 #[tauri::command]
 pub fn answer_confirm(state: State<'_, AppState>, approve: bool) {
-    let sender = state
-        .confirm
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(sender) = sender {
-        // The agent may have timed out in the meantime; then nobody is listening, which is fine.
-        let _ = sender.send(approve);
-    }
+    deliver_answer(&state.confirm, approve);
+}
+
+/// Delivers the user's Next (true) or Stop (false) to a run that is waiting between steps.
+#[tauri::command]
+pub fn answer_step(state: State<'_, AppState>, next: bool) {
+    deliver_answer(&state.step, next);
 }
 
 fn check_provider(provider: &str) -> Result<(), AppError> {
@@ -397,6 +472,14 @@ pub fn delete_key(state: State<'_, AppState>, provider: String) -> Result<(), Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_consent_starts_off_and_stays_on_once_granted() {
+        let consent = DriveConsent::default();
+        assert!(!consent.is_granted());
+        consent.grant();
+        assert!(consent.is_granted());
+    }
 
     #[test]
     fn user_input_stops_a_driving_run_after_the_grace_period() {
@@ -505,6 +588,28 @@ mod tests {
         };
         let (answer, ()) = tokio::join!(waiting, answering);
         assert!(answer);
+        assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_stepper_waits_for_next_and_stop_says_no() {
+        let slot = ConfirmSlot::default();
+        let stepper = ChannelStepper {
+            slot: Arc::clone(&slot),
+        };
+        let cancel = CancellationToken::new();
+        let waiting = stepper.wait_for_next("click 1 1", &cancel);
+        let pressing_stop = async {
+            loop {
+                if slot.lock().unwrap().is_some() {
+                    deliver_answer(&slot, false);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let (pressed_next, ()) = tokio::join!(waiting, pressing_stop);
+        assert!(!pressed_next);
         assert!(slot.lock().unwrap().is_none());
     }
 

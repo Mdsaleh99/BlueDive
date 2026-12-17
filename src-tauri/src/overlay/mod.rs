@@ -4,14 +4,17 @@
 //! | File        | Responsibility                                                   |
 //! |-------------|------------------------------------------------------------------|
 //! | `clearance` | Hides the Dock for the instant the agent clicks beneath it       |
+//! | `companion` | The see-through window that draws each action on the screen      |
 //! | `status`    | Which agent event means which Dock state, in plain words         |
 //! | `window`    | Where the Dock sits, when it shows, and when clicks pass through |
 
 mod clearance;
+mod companion;
 mod status;
 mod window;
 
 pub use clearance::DockClearingInput;
+pub use companion::CompanionPreview;
 pub use status::OverlayStatus;
 pub use window::OverlayWindow;
 

@@ -34,7 +34,7 @@ BlueDive looks at your screen, decides what to click or type, checks the result,
 
 It is an independent project in the spirit of desktop agents such as OpenAI's Skydive. It is not affiliated with, or endorsed by, OpenAI, Google, or any other model provider.
 
-> **Status: pre-alpha.** BlueDive is under active construction and is not ready for everyday use. The default mode only *shows* what it would do; it clicks nothing until you switch to drive mode and consent. See the [roadmap](#roadmap).
+> **Status: pre-alpha.** BlueDive is under active construction and is not ready for everyday use. The default mode only *shows* what it would do; it clicks nothing until you switch to Do it for me and consent. See the [roadmap](#roadmap).
 
 ## Features
 
@@ -92,14 +92,27 @@ flowchart LR
 5. Each action passes the safety gate. In dry-run mode (the default) it is only displayed.
 6. In drive mode, approved actions are performed. BlueDive then waits for the screen to react and settle, looks again, and repeats until the task is done, you stop it, or a built-in limit is reached.
 
+## Seeing what BlueDive does
+
+A see-through window over your screen shows every action before and while it happens: a cursor flies to the spot, a ripple marks a click, and a small label says what it is ("Would click", "Type "hello"", "Press ctrl+t"). It never takes a click or a key, so your mouse and keyboard keep working underneath, and it is hidden from screenshots, so the model never sees it. With reduced motion turned on in Windows, the cursor jumps instead of flying.
+
+Pick a mode next to the goal field:
+
+- **Preview only** shows what BlueDive would do. It touches nothing.
+- **One step at a time** shows each step and waits for you to press Next (or Stop). It touches nothing.
+- **Do it for me** clicks and types for real, after you agree to the warning.
+
+The idea of showing the cursor comes from OpenAI's Freefall (MIT licensed); the code is BlueDive's own.
+
 ## Voice
 
 Speaking is only another way of typing: the words you say go through exactly the same path, and the same safety gate, as words you type.
 
 - **Hold to talk:** hold `Ctrl+Alt+V`, speak, let go.
 - **Hands-free:** double-click the microphone button in the Dock, then start your request with the wake word (default "BlueDive"), for example "BlueDive, open Notepad". Say "stop" to stop. It turns itself off after a minute of silence, or ten minutes in all.
-- **Review before Drive runs:** when BlueDive is allowed to click and type for real, what it heard stays on screen for a moment (1.5 seconds by default) so you can press `Esc` or edit it. Dry-run and guide runs start at once. Set it to 0 to start at once everywhere.
+- **Review before Drive runs:** when BlueDive is allowed to click and type for real, what it heard stays on screen for a moment (1.5 seconds by default) so you can press `Esc` or edit it. Preview only and One step at a time runs start at once. Set it to 0 to start at once everywhere.
 - **Esc twice** also stops listening.
+- **Do it for me from the Dock:** the Dock starts Preview only runs. After you accept the warning in the dashboard, a button in the Dock switches to Do it for me, and spoken goals then get the review time first. The core checks your agreement for every Drive run.
 
 ### What leaves your computer
 
@@ -128,7 +141,7 @@ The Whisper models are converted by the [whisper.cpp](https://github.com/ggml-or
 
 BlueDive treats the model as untrusted. A prompt is only a request, so the rules that matter are enforced in code by the safety gate:
 
-- **Dry-run by default.** Drive mode needs your explicit consent.
+- **Preview only by default.** Do it for me (the mode that really clicks and types) needs your explicit consent.
 - **Confirmation** before risky key combinations (close, delete, send, Win+R, Win+L, Task Manager), text that submits a form, and anything the model itself flags.
 - **Refused outright:** text that looks like a secret (API keys, card numbers), destructive shell commands, and typing into a terminal.
 - **Permission and password windows** (User Account Control, Windows Security, credential prompts): BlueDive never types there and asks before any other action.
@@ -189,7 +202,7 @@ public/               logos and the README diagram (also served by the app)
 - [x] Project scaffold, CI, lint policy
 - [x] Core loop with Gemini: capture, input, safety gate, `Esc` twice to stop, dry-run
 - [x] Settle detector, progress check, quick actions, repeat guard, user takeover
-- [ ] On-screen companion: a cursor that shows where BlueDive is about to act, and a status pill with Stop
+- [x] On-screen companion: a cursor that shows where BlueDive acts, and says what it is doing
 - [x] Voice input: hold to talk and hands-free, on your computer or with Gemini
 - [ ] More model adapters (see [Models](#models))
 - [ ] Per-app permissions, Windows UI Automation hints, background mode

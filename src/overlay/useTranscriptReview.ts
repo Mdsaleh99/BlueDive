@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunMode } from "./overlayCommands";
 import { OVERLAY_TRANSCRIPT_EVENT, isTranscriptPayload } from "./overlayStatus";
-import { useCoreEvent } from "./useCoreEvent";
+import { useCoreEvent } from "../lib/useCoreEvent";
 import { useCountdown } from "./useCountdown";
 
 /** Used when Settings cannot be read: showing the goal briefly is the safer way to fail. */

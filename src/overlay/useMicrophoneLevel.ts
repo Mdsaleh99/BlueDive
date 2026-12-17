@@ -1,7 +1,7 @@
 import { useReducedMotion } from "motion/react";
 import { useEffect, useState } from "react";
 import { OVERLAY_LEVEL_EVENT, isLevelPayload } from "./overlayStatus";
-import { useCoreEvent } from "./useCoreEvent";
+import { useCoreEvent } from "../lib/useCoreEvent";
 
 /** How quickly the shown level climbs towards a louder sound: most of the way in one step. */
 const ATTACK = 0.6;

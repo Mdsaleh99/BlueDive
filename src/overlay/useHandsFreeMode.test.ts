@@ -7,10 +7,10 @@ import {
   resetFakeCoreEvents,
   settleSubscriptions,
   unlistenSpy,
-} from "./testCoreEvents";
+} from "../lib/testCoreEvents";
 import { useHandsFreeMode } from "./useHandsFreeMode";
 
-vi.mock("@tauri-apps/api/event", () => import("./testCoreEvents").then((module) => module.fakeEventModule));
+vi.mock("@tauri-apps/api/event", () => import("../lib/testCoreEvents").then((module) => module.fakeEventModule));
 vi.mock("./overlayCommands", () => ({
   startHandsFree: vi.fn(),
   stopHandsFree: vi.fn(),

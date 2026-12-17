@@ -29,6 +29,8 @@ pub enum OverlayState {
     Working,
     /// BlueDive is waiting for the user to answer a question or approve an action.
     NeedsYou,
+    /// One step at a time: the step is shown, and BlueDive waits for the user to press Next.
+    NeedsNext,
     /// The run is on hold or over because the user stopped it or took control.
     Paused,
     /// Something went wrong. The detail says what, in plain words.
@@ -44,7 +46,7 @@ pub struct OverlayStatus {
     pub state: OverlayState,
     /// A short line for the pill, for example "Clicking" or "Stopped". May be empty.
     pub detail: String,
-    /// Seconds the user has left to answer, when the state is [`OverlayState::NeedsYou`] and the
+    /// Seconds the user has left to answer, when the state is [`OverlayState::NeedsYou`] or [`OverlayState::NeedsNext`] and the
     /// question times out. `None` means the question waits without a time limit.
     pub countdown_seconds: Option<u64>,
 }
@@ -105,15 +107,19 @@ impl OverlayStatus {
             }
             Event::Simulated { command } => Some(Self::new(
                 OverlayState::Working,
-                format!("Dry run: {}", describe_command(command)),
+                format!("Preview: {}", describe_command(command)),
             )),
             Event::WouldAsk { .. } => Some(Self::new(
                 OverlayState::Working,
-                "Dry run: would ask you first",
+                "Preview: would ask you first",
             )),
             Event::NeedsConfirm { reason, .. } => Some(Self {
                 countdown_seconds: Some(CONFIRM_TIMEOUT.as_secs()),
                 ..Self::new(OverlayState::NeedsYou, reason.as_str())
+            }),
+            Event::NeedsStep { .. } => Some(Self {
+                countdown_seconds: Some(CONFIRM_TIMEOUT.as_secs()),
+                ..Self::new(OverlayState::NeedsNext, "Press Next to continue")
             }),
             Event::Finished { reason } => Some(Self::from_stop_reason(reason)),
             Event::Denied { .. } | Event::Say { .. } | Event::Timing { .. } => None,
@@ -128,7 +134,7 @@ impl OverlayStatus {
                 Self::new(OverlayState::Done, "Done")
             }
             StopReason::Done(summary) => Self::new(OverlayState::Done, summary.as_str()),
-            StopReason::DryRunComplete => Self::new(OverlayState::Done, "Dry run complete"),
+            StopReason::DryRunComplete => Self::new(OverlayState::Done, "Preview complete"),
             StopReason::Stopped => Self::new(OverlayState::Paused, "Stopped"),
             StopReason::UserTookOver => Self::new(OverlayState::Paused, "You have control"),
             StopReason::Declined => Self::new(OverlayState::Paused, "Not approved, so I stopped"),
@@ -290,7 +296,7 @@ mod tests {
             command: "click 1 1".into(),
         });
         assert_eq!(status.state, OverlayState::Working);
-        assert_eq!(status.detail, "Dry run: Clicking");
+        assert_eq!(status.detail, "Preview: Clicking");
     }
 
     #[test]
@@ -300,6 +306,16 @@ mod tests {
             reason: "this key can delete files".into(),
         });
         assert_eq!(status.state, OverlayState::NeedsYou);
+        assert_eq!(status.countdown_seconds, Some(CONFIRM_TIMEOUT.as_secs()));
+    }
+
+    #[test]
+    fn a_step_waiting_for_next_needs_the_user_and_starts_a_countdown() {
+        let status = status_of(&Event::NeedsStep {
+            command: "click 500 400".into(),
+        });
+        assert_eq!(status.state, OverlayState::NeedsNext);
+        assert_eq!(status.detail, "Press Next to continue");
         assert_eq!(status.countdown_seconds, Some(CONFIRM_TIMEOUT.as_secs()));
     }
 

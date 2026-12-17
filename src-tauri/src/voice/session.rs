@@ -251,7 +251,9 @@ impl Listener {
             if self.level_throttle.should_send(now) {
                 (self.levels)(input_level(&speech_rate));
             }
-            if self.wants_whole_clip {
+            // Only hold-to-talk sends the whole clip at the end. Hands-free sends phrase by
+            // phrase, so keeping the clip there would only pile up memory for up to ten minutes.
+            if self.wants_whole_clip && !self.is_hands_free() {
                 self.whole_clip.extend_from_slice(&speech_rate);
             }
             for phrase in self.segmenter.push_samples(&speech_rate) {

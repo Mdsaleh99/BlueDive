@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { startHandsFree, stopHandsFree } from "./overlayCommands";
 import { OVERLAY_HANDS_FREE_EVENT, isHandsFreePayload } from "./overlayStatus";
-import { useCoreEvent } from "./useCoreEvent";
+import { useCoreEvent } from "../lib/useCoreEvent";
 
 export interface HandsFreeMode {
   /** True while the microphone is open and waiting for the wake word. */

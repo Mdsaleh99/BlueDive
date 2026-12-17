@@ -18,6 +18,7 @@ use super::limits::{
     CONFIRM_TIMEOUT, EARLY_DONE_CONFIDENCE, MAX_COMMANDS_PER_TURN, MODEL_TIMEOUT,
     PLAN_CHANNEL_CAPACITY, PROGRESS_HOLD, REPLAN_MIN_SHARE,
 };
+use super::preview::PreviewAction;
 use super::run::Agent;
 use crate::capture::Frame;
 use crate::commands::Command;
@@ -398,10 +399,12 @@ impl Agent {
 
         match verdict {
             Verdict::Simulate => {
+                self.show_preview(command, step, true);
                 let event = Event::Simulated {
-                    command: command_text,
+                    command: command_text.clone(),
                 };
-                announce(step, event, Outcome::Skipped).await
+                let outcome = announce(step, event, Outcome::Skipped).await;
+                self.pause_for_next_step(&command_text, outcome, step).await
             }
             Verdict::Deny { reason } => {
                 let event = Event::Denied {
@@ -411,11 +414,13 @@ impl Agent {
                 announce(step, event, Outcome::Skipped).await
             }
             Verdict::Confirm { reason } if step.mode != Mode::Drive => {
+                self.show_preview(command, step, true);
                 let event = Event::WouldAsk {
-                    command: command_text,
+                    command: command_text.clone(),
                     reason,
                 };
-                announce(step, event, Outcome::Skipped).await
+                let outcome = announce(step, event, Outcome::Skipped).await;
+                self.pause_for_next_step(&command_text, outcome, step).await
             }
             Verdict::Confirm { reason } => {
                 let ask = Event::NeedsConfirm {
@@ -443,6 +448,48 @@ impl Agent {
         }
     }
 
+    /// One step at a time: after a step was shown, waits for the user to press Next. In every
+    /// other mode, and when the run is already ending, `outcome` passes through unchanged.
+    /// Pressing Stop, no answer in time, or a cancelled run all end the run.
+    async fn pause_for_next_step(
+        &self,
+        command_text: &str,
+        outcome: Outcome,
+        step: &StepContext<'_>,
+    ) -> Outcome {
+        if step.mode != Mode::Guide || !matches!(outcome, Outcome::Skipped) {
+            return outcome;
+        }
+        let ask = Event::NeedsStep {
+            command: command_text.to_string(),
+        };
+        if !emit(step.events, step.cancel, ask).await {
+            return Outcome::Finish(StopReason::Stopped);
+        }
+        let pressed_next = tokio::select! {
+            biased;
+            () = step.cancel.cancelled() => false,
+            answer = tokio::time::timeout(
+                CONFIRM_TIMEOUT,
+                self.stepper.wait_for_next(command_text, step.cancel),
+            ) => answer.unwrap_or(false),
+        };
+        if pressed_next {
+            Outcome::Skipped
+        } else {
+            Outcome::Finish(StopReason::Stopped)
+        }
+    }
+
+    /// Tells the user what is about to happen, from the same command that is about to run.
+    fn show_preview(&self, command: &Command, step: &StepContext<'_>, is_simulated: bool) {
+        if let Some(action) =
+            PreviewAction::from_command(command, &step.frame.metrics, is_simulated)
+        {
+            self.preview.show(&action);
+        }
+    }
+
     /// Performs an approved command, stopping promptly if the run is cancelled mid-action.
     async fn perform(
         &self,
@@ -450,6 +497,7 @@ impl Agent {
         command_text: String,
         step: &StepContext<'_>,
     ) -> Outcome {
+        self.show_preview(command, step, false);
         let result = tokio::select! {
             biased;
             () = step.cancel.cancelled() => return Outcome::Finish(StopReason::Stopped),

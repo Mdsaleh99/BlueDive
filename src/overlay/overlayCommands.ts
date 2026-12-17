@@ -7,18 +7,12 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 /** How a run behaves: "dry-run" and "guide" touch nothing, "drive" really clicks and types. */
 export type RunMode = "dry-run" | "guide" | "drive";
 
-/**
- * The mode runs started from the Dock use. Drive mode needs the user's explicit consent, which
- * is asked for in the dashboard, so the Dock only ever starts safe dry runs for now.
- */
-export const DOCK_RUN_MODE: RunMode = "dry-run";
-
-/** Starts a run for `goal`. The core reports progress to the Dock through status updates. */
-export async function startRunFromDock(goal: string): Promise<void> {
+/** Starts a run for `goal` in `mode`. The core reports progress to the Dock through status updates. */
+export async function startRunFromDock(goal: string, mode: RunMode): Promise<void> {
   // The command requires a channel for run events. The Dock does not need them, because the
   // core already turns each event into a status update.
   const ignoredEvents = new Channel<unknown>();
-  await invoke("start_run", { goal, mode: DOCK_RUN_MODE, model: null, onEvent: ignoredEvents });
+  await invoke("start_run", { goal, mode, model: null, onEvent: ignoredEvents });
 }
 
 /** Opens the main window, which holds settings and, later, history. */
@@ -34,6 +28,11 @@ export async function stopRun(): Promise<void> {
 /** Gives the core the user's yes (`true`) or no (`false`) to the question being asked. */
 export async function answerConfirmation(isApproved: boolean): Promise<void> {
   await invoke("answer_confirm", { approve: isApproved });
+}
+
+/** Tells the core to show the next step (`true`) or to stop the run (`false`). */
+export async function answerStep(shouldContinue: boolean): Promise<void> {
+  await invoke("answer_step", { next: shouldContinue });
 }
 
 /** Hides the Dock's window once its farewell animation has finished. */
@@ -59,4 +58,9 @@ export async function readReviewSeconds(): Promise<number> {
   const settings = await invoke<{ reviewSeconds?: unknown }>("get_voice_settings");
   const seconds = settings.reviewSeconds;
   return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+}
+
+/** Whether the user has agreed to Drive mode (asked for in the dashboard). */
+export async function isDriveConsented(): Promise<boolean> {
+  return invoke<boolean>("is_drive_consented");
 }

@@ -208,7 +208,10 @@ fn warn_if_failed(what: &str, result: tauri::Result<()>) {
 fn hides_from_screen_capture(state: OverlayState) -> bool {
     matches!(
         state,
-        OverlayState::Thinking | OverlayState::Working | OverlayState::NeedsYou
+        OverlayState::Thinking
+            | OverlayState::Working
+            | OverlayState::NeedsYou
+            | OverlayState::NeedsNext
     )
 }
 
@@ -277,6 +280,7 @@ mod tests {
             OverlayState::Thinking,
             OverlayState::Working,
             OverlayState::NeedsYou,
+            OverlayState::NeedsNext,
         ] {
             assert!(hides_from_screen_capture(state), "{state:?}");
         }

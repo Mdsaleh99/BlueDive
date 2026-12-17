@@ -5,8 +5,11 @@
 //! amount of memory ([`RunMemory`]): what was really performed and what the model could not
 //! have noticed itself.
 
-use super::events::{Confirmer, Event, StopReason, emit, millis};
-use super::limits::{FINAL_EVENT_TIMEOUT, MAX_ACTION_HISTORY, MAX_CONSECUTIVE_REPLANS, MAX_STEPS};
+use super::events::{Confirmer, Event, Stepper, StopReason, emit, millis};
+use super::limits::{
+    FINAL_EVENT_TIMEOUT, MAX_ACTION_HISTORY, MAX_CONSECUTIVE_REPLANS, MAX_STEPS, PREVIEW_LINGER,
+};
+use super::preview::{ActionPreview, PreviewAction};
 use super::repeat_guard::RepeatGuard;
 use super::settle::{ScreenReaction, SettleTiming, wait_for_settle};
 use super::takeover::Takeover;
@@ -19,6 +22,7 @@ use crate::models::{Planner, ProgressJudge};
 use crate::quick::{self, AppLauncher, ForegroundKind, KnownApp, QuickAction};
 use crate::safety::{self, Ctx, ForegroundWindow, Mode, Verdict};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -36,10 +40,14 @@ pub struct AgentParts {
     pub input: Arc<dyn Input>,
     /// Asks the user before risky actions.
     pub confirmer: Arc<dyn Confirmer>,
+    /// Waits for Next in the one-step-at-a-time mode.
+    pub stepper: Arc<dyn Stepper>,
     /// Opens programs directly for quick actions.
     pub launcher: Arc<dyn AppLauncher>,
     /// Tells the safety gate which window an action will land in.
     pub window: Arc<dyn ForegroundWindow>,
+    /// Shows the user each action before and while it happens.
+    pub preview: Arc<dyn ActionPreview>,
 }
 
 /// Runs goals. Cheap to share: all parts are behind `Arc`.
@@ -49,8 +57,12 @@ pub struct Agent {
     pub(super) capture: Arc<dyn Capture>,
     pub(super) input: Arc<dyn Input>,
     pub(super) confirmer: Arc<dyn Confirmer>,
+    pub(super) stepper: Arc<dyn Stepper>,
     launcher: Arc<dyn AppLauncher>,
     pub(super) window: Arc<dyn ForegroundWindow>,
+    pub(super) preview: Arc<dyn ActionPreview>,
+    /// How long the last action stays on screen after a run ends by itself.
+    preview_linger: Duration,
     /// How long to watch the screen after acting.
     settle_timing: SettleTiming,
     /// Set by the input hook when the user grabs the mouse or keyboard.
@@ -120,8 +132,11 @@ impl Agent {
             capture: parts.capture,
             input: parts.input,
             confirmer: parts.confirmer,
+            stepper: parts.stepper,
             launcher: parts.launcher,
             window: parts.window,
+            preview: parts.preview,
+            preview_linger: PREVIEW_LINGER,
             settle_timing: SettleTiming::default(),
             takeover: Takeover::default(),
         }
@@ -143,6 +158,14 @@ impl Agent {
         self
     }
 
+    /// Changes how long the last action lingers on screen. Tests use no wait.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_preview_linger(mut self, linger: Duration) -> Self {
+        self.preview_linger = linger;
+        self
+    }
+
     /// Runs one goal to completion and returns why it ended.
     ///
     /// Always releases held keys and buttons before returning, and always tries to send a final
@@ -156,6 +179,17 @@ impl Agent {
     ) -> StopReason {
         let mut reason = self.run_goal(goal, mode, events, cancel).await;
         self.input.release_all();
+        // A run that ended by itself leaves its last action up for a moment so it can be seen; a
+        // stop (or the user grabbing the mouse) clears everything at once.
+        if !matches!(reason, StopReason::Stopped) {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => {}
+                () = tokio::time::sleep(self.preview_linger) => {}
+            }
+        }
+        // However the run ended, the preview must not be left on screen.
+        self.preview.finish();
         if reason == StopReason::Stopped && self.takeover.happened() {
             reason = StopReason::UserTookOver;
         }
@@ -189,6 +223,19 @@ impl Agent {
         self.run_turns(goal, mode, events, cancel).await
     }
 
+    /// Shows a key press to the user. A key press has no place on screen, so no size is needed.
+    fn show_key_press(&self, command: &Command, is_simulated: bool) {
+        let no_screen = ScreenMetrics {
+            origin_x: 0,
+            origin_y: 0,
+            width: 1,
+            height: 1,
+        };
+        if let Some(action) = PreviewAction::from_command(command, &no_screen, is_simulated) {
+            self.preview.show(&action);
+        }
+    }
+
     /// Presses a shortcut key directly: no screenshot and no model call. It is an ordinary
     /// command, so it goes through the same safety gate and events as any other action.
     /// Returns the reason the run ends, or `None` if the model should take over (the gate wants
@@ -216,12 +263,15 @@ impl Agent {
             },
         );
         let (event, reason) = match verdict {
-            Verdict::Simulate => (
-                Event::Simulated {
-                    command: command_text,
-                },
-                StopReason::DryRunComplete,
-            ),
+            Verdict::Simulate => {
+                self.show_key_press(&command, true);
+                (
+                    Event::Simulated {
+                        command: command_text,
+                    },
+                    StopReason::DryRunComplete,
+                )
+            }
             Verdict::Deny { reason } => (
                 Event::Denied {
                     command: command_text,
@@ -231,6 +281,7 @@ impl Agent {
             ),
             Verdict::Confirm { .. } => return None,
             Verdict::Allow => {
+                self.show_key_press(&command, false);
                 // A key press does not depend on the size of the screen, so none is looked up.
                 let unused_screen = ScreenMetrics {
                     origin_x: 0,
@@ -277,6 +328,10 @@ impl Agent {
         if !emit(events, cancel, planned).await {
             return Some(StopReason::Stopped);
         }
+        self.preview.show(&PreviewAction::opening(
+            app.display_name(),
+            mode != Mode::Drive,
+        ));
         if mode != Mode::Drive {
             let simulated = Event::Simulated { command };
             return Some(if emit(events, cancel, simulated).await {
@@ -430,8 +485,9 @@ mod tests {
     use crate::commands::{Button, Command, Point};
     use crate::models::PlanStep;
     use crate::testing::{
-        FailingPlanner, FakeCapture, FakeConfirmer, FakeInput, FakeJudge, FakeLauncher, FakeWindow,
-        HangingPlanner, ScriptedPlanner, SlowFinishPlanner,
+        FailingPlanner, FakeCapture, FakeConfirmer, FakeInput, FakeJudge, FakeLauncher,
+        FakeStepper, FakeWindow, HangingPlanner, RecordingPreview, ScriptedPlanner,
+        SlowFinishPlanner,
     };
     use std::time::Duration;
 
@@ -462,6 +518,7 @@ mod tests {
         planner: Arc<ScriptedPlanner>,
         input: Arc<FakeInput>,
         launcher: Arc<FakeLauncher>,
+        preview: Arc<RecordingPreview>,
         parts: AgentParts,
     }
 
@@ -470,19 +527,23 @@ mod tests {
             let planner = Arc::new(planner);
             let input = Arc::new(FakeInput::default());
             let launcher = Arc::new(FakeLauncher::default());
+            let preview = Arc::new(RecordingPreview::default());
             let parts = AgentParts {
                 planner: planner.clone(),
                 judge: Arc::new(FakeJudge::not_done()),
                 capture: Arc::new(capture),
                 input: input.clone(),
                 confirmer: Arc::new(FakeConfirmer { answer: true }),
+                stepper: Arc::new(FakeStepper::answering(true)),
                 launcher: launcher.clone(),
                 window: Arc::new(FakeWindow::default()),
+                preview: preview.clone(),
             };
             Self {
                 planner,
                 input,
                 launcher,
+                preview,
                 parts,
             }
         }
@@ -494,6 +555,11 @@ mod tests {
 
         fn declining(mut self) -> Self {
             self.parts.confirmer = Arc::new(FakeConfirmer { answer: false });
+            self
+        }
+
+        fn stepping_with(mut self, stepper: Arc<FakeStepper>) -> Self {
+            self.parts.stepper = stepper;
             self
         }
 
@@ -510,7 +576,9 @@ mod tests {
             Arc<FakeInput>,
             Arc<FakeLauncher>,
         ) {
-            let agent = Agent::new(self.parts).with_settle_timing(SettleTiming::instant());
+            let agent = Agent::new(self.parts)
+                .with_settle_timing(SettleTiming::instant())
+                .with_preview_linger(Duration::ZERO);
             (agent, self.planner, self.input, self.launcher)
         }
     }
@@ -913,6 +981,144 @@ mod tests {
         let (reason, _) = run(&agent, "open notepad", Mode::Drive).await;
         assert!(matches!(reason, StopReason::Done(_)));
         assert_eq!(planner.calls(), 1, "the model took over");
+    }
+
+    #[tokio::test]
+    async fn one_step_at_a_time_waits_for_next_after_each_action() {
+        let stepper = Arc::new(FakeStepper::answering(true));
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click(), click()])]),
+            FakeCapture::changing(),
+        )
+        .stepping_with(stepper.clone());
+        let (agent, _, input, _) = rig.agent();
+        let (reason, _) = run(&agent, "click twice", Mode::Guide).await;
+        assert_eq!(reason, StopReason::DryRunComplete);
+        assert_eq!(stepper.times_asked(), 2);
+        assert!(input.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pressing_stop_while_waiting_ends_the_run() {
+        let stepper = Arc::new(FakeStepper::answering(false));
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click(), click()])]),
+            FakeCapture::changing(),
+        )
+        .stepping_with(stepper.clone());
+        let (agent, _, input, _) = rig.agent();
+        let (reason, _) = run(&agent, "click twice", Mode::Guide).await;
+        assert_eq!(reason, StopReason::Stopped);
+        // The second step is never shown.
+        assert_eq!(stepper.times_asked(), 1);
+        assert!(input.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn preview_only_does_not_wait() {
+        let stepper = Arc::new(FakeStepper::answering(true));
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click(), click()])]),
+            FakeCapture::changing(),
+        )
+        .stepping_with(stepper.clone());
+        let (agent, ..) = rig.agent();
+        run(&agent, "click twice", Mode::DryRun).await;
+        assert_eq!(stepper.times_asked(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_drive_run_never_waits_for_next() {
+        let stepper = Arc::new(FakeStepper::answering(true));
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click(), done()])]),
+            FakeCapture::changing(),
+        )
+        .stepping_with(stepper.clone());
+        let (agent, ..) = rig.agent();
+        run(&agent, "click once", Mode::Drive).await;
+        assert_eq!(stepper.times_asked(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_ends_by_itself_lingers_but_a_stop_does_not() {
+        let rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        let (agent, ..) = rig.agent();
+        let agent = agent.with_preview_linger(Duration::from_secs(3_600));
+        let (events, _receiver) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        // If a stop lingered, this would wait an hour.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            agent.run("click", Mode::Drive, &events, &cancel),
+        )
+        .await
+        .expect("a stopped run clears the preview at once");
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_previews_without_performing() {
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click()])]),
+            FakeCapture::changing(),
+        );
+        let preview = rig.preview.clone();
+        let (agent, _, input, _) = rig.agent();
+        run(&agent, "click the button", Mode::DryRun).await;
+        let shown = preview.shown();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].is_simulated);
+        assert!(input.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_drive_run_previews_then_performs() {
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click(), done()])]),
+            FakeCapture::changing(),
+        );
+        let preview = rig.preview.clone();
+        let (agent, _, input, _) = rig.agent();
+        run(&agent, "click the button", Mode::Drive).await;
+        let shown = preview.shown();
+        assert_eq!(shown.len(), 1);
+        assert!(!shown[0].is_simulated);
+        assert_eq!(input.performed().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_run_still_finishes_the_preview() {
+        let rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        let preview = rig.preview.clone();
+        let (agent, ..) = rig.agent();
+        let (events, _receiver) = mpsc::channel(16);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        agent
+            .run("click the button", Mode::Drive, &events, &cancel)
+            .await;
+        assert_eq!(preview.finish_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_shortcut_path_previews_too() {
+        let rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        let preview = rig.preview.clone();
+        let (agent, ..) = rig.agent();
+        run(&agent, "scroll down", Mode::Drive).await;
+        let shown = preview.shown();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].label, "Press pagedown");
+    }
+
+    #[tokio::test]
+    async fn opening_a_program_previews_its_name() {
+        let rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        let preview = rig.preview.clone();
+        let (agent, ..) = rig.agent();
+        run(&agent, "open notepad", Mode::DryRun).await;
+        assert_eq!(preview.shown()[0].label, "Open Notepad");
     }
 
     #[tokio::test]

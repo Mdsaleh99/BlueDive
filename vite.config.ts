@@ -14,12 +14,13 @@ export default defineConfig(() => ({
     setupFiles: ["./src/test-setup.ts"],
   },
 
-  // The app has two pages: the main window and the small status overlay.
+  // The app has three pages: the main window, the small status overlay, and the full-screen companion.
   build: {
     rollupOptions: {
       input: {
         main: "index.html",
         overlay: "overlay.html",
+        companion: "companion.html",
       },
     },
   },

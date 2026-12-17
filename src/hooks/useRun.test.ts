@@ -16,6 +16,7 @@ function fakeApi() {
     saveKey: vi.fn(async () => {}),
     hasKey: vi.fn(async () => true),
     deleteKey: vi.fn(async () => {}),
+    grantDriveConsent: vi.fn(async () => {}),
   };
   return { api, emit: (event: RunEvent) => emit(event) };
 }

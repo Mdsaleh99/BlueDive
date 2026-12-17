@@ -17,6 +17,7 @@ const STATE_PRESENTATION: Record<OverlayState, { label: string; tone: StateTone 
   thinking: { label: "Thinking", tone: "accent" },
   working: { label: "Working", tone: "accent" },
   needsYou: { label: "Needs you", tone: "hold" },
+  needsNext: { label: "Next step?", tone: "hold" },
   paused: { label: "Paused", tone: "hold" },
   error: { label: "Problem", tone: "error" },
   done: { label: "Done", tone: "done" },
@@ -61,6 +62,7 @@ const STOPPABLE_STATES: ReadonlySet<OverlayState> = new Set([
   "thinking",
   "working",
   "needsYou",
+  "needsNext",
 ]);
 
 /** True while there is something to stop. */

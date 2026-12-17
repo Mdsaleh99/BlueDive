@@ -3,13 +3,14 @@ import { Text } from "@radix-ui/themes";
 import { VisuallyHidden } from "radix-ui";
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmControls, CountdownLine } from "./ConfirmControls";
+import { NextStepControls } from "./NextStepControls";
 import { Logo } from "./Logo";
 import { PromptPill } from "./PromptPill";
 import { StatusPill } from "./StatusPill";
 import { StopButton } from "./StopButton";
 import {
-  DOCK_RUN_MODE,
   answerConfirmation,
+  answerStep,
   hideOverlayWindow,
   openDashboard,
   readReviewSeconds,
@@ -19,6 +20,7 @@ import {
 import type { OverlayStatus } from "./overlayStatus";
 import { announcementFor, dismissDelayMilliseconds, isStoppable } from "./statusModel";
 import { useCountdown } from "./useCountdown";
+import { useDockRunMode } from "./useDockRunMode";
 import { useElapsedSeconds } from "./useElapsedSeconds";
 import { useHandsFreeMode } from "./useHandsFreeMode";
 import { useMicrophoneLevel } from "./useMicrophoneLevel";
@@ -32,6 +34,7 @@ import { useTranscriptReview } from "./useTranscriptReview";
  */
 export function OverlayApp() {
   const status = useOverlayStatus();
+  const runMode = useDockRunMode(status?.state === "ready");
   const [commandProblem, setCommandProblem] = useState<string | null>(null);
 
   // A new status from the core replaces any earlier "could not do that" message.
@@ -74,7 +77,7 @@ export function OverlayApp() {
    *  written for the user ("Type what you want first", or a missing API key). */
   const handleGoalSubmit = async (goal: string) => {
     try {
-      await startRunFromDock(goal);
+      await startRunFromDock(goal, runMode.mode);
     } catch (startError) {
       console.error("Could not start the run:", startError);
       setCommandProblem(typeof startError === "string" ? startError : "Could not start the run.");
@@ -83,7 +86,7 @@ export function OverlayApp() {
 
   // Spoken words are reviewed (Drive only) and then started exactly like typed ones.
   const review = useTranscriptReview({
-    mode: DOCK_RUN_MODE,
+    mode: runMode.mode,
     readReviewSeconds,
     submitGoal: (goal) => void handleGoalSubmit(goal),
   });
@@ -107,6 +110,11 @@ export function OverlayApp() {
   const handleDeclineClick = () =>
     void runCoreCommand(() => answerConfirmation(false), "Could not send your answer.");
 
+  const handleNextClick = () =>
+    void runCoreCommand(() => answerStep(true), "Could not send your answer.");
+  const handleStopStepsClick = () =>
+    void runCoreCommand(() => answerStep(false), "Could not send your answer.");
+
   const handleFarewellFinished = useCallback(() => {
     if (isShowingRef.current) return;
     hideOverlayWindow().catch((hideError: unknown) => {
@@ -124,6 +132,9 @@ export function OverlayApp() {
 
   const isAskingForConfirmation =
     shownStatus?.state === "needsYou" && shownStatus.countdownSeconds !== null;
+  const isWaitingForNextStep =
+    shownStatus?.state === "needsNext" && shownStatus.countdownSeconds !== null;
+  const isCountingDown = isAskingForConfirmation || isWaitingForNextStep;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -152,6 +163,7 @@ export function OverlayApp() {
                     onOpenDashboard={() => void handleDashboardClick()}
                     onDismiss={() => void handleDismiss()}
                     review={review}
+                    runMode={runMode}
                     isHandsFreeOn={handsFree.isHandsFreeOn}
                     onStartHandsFree={() => void handsFree.startHandsFree()}
                     onStopHandsFree={() => void handsFree.stopHandsFree()}
@@ -171,7 +183,10 @@ export function OverlayApp() {
                   {isAskingForConfirmation && (
                     <ConfirmControls onApprove={handleApproveClick} onDecline={handleDeclineClick} />
                   )}
-                  {isAskingForConfirmation &&
+                  {isWaitingForNextStep && (
+                    <NextStepControls onNext={handleNextClick} onStop={handleStopStepsClick} />
+                  )}
+                  {isCountingDown &&
                     remainingSeconds !== null &&
                     shownStatus.countdownSeconds !== null && (
                       <CountdownLine
@@ -179,7 +194,7 @@ export function OverlayApp() {
                         totalSeconds={shownStatus.countdownSeconds}
                       />
                     )}
-                  {isStoppable(shownStatus.state) && !isAskingForConfirmation && (
+                  {isStoppable(shownStatus.state) && !isCountingDown && (
                     <StopButton onStop={handleStopClick} />
                   )}
                 </StatusPill>
