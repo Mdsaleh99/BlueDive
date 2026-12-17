@@ -49,8 +49,8 @@ impl LazyLocalEngine {
         move || LocalSpeechEngine::load(model, &directory, spoken_language.as_deref())
     }
 
-    /// Starts loading the model now, so the first phrase does not wait for it.
-    pub async fn warm_up(&self) -> Result<(), SpeechError> {
+    /// Loads the model now (or does nothing if it is already loaded).
+    async fn load_model(&self) -> Result<(), SpeechError> {
         self.cache.warm_up(&self.cache_key(), self.loader()).await
     }
 }
@@ -71,6 +71,14 @@ impl SpeechToText for LazyLocalEngine {
 
     fn prefers_whole_clip(&self) -> bool {
         false
+    }
+
+    /// Loads the model while the user is still talking, so it is ready for the first phrase.
+    async fn warm_up(&self) {
+        if let Err(error) = self.load_model().await {
+            // Not fatal here: the first phrase tries again and reports the problem to the user.
+            tracing::debug!(%error, "could not warm up the speech model");
+        }
     }
 }
 
@@ -112,7 +120,7 @@ mod tests {
 
     #[tokio::test]
     async fn warming_up_a_missing_model_reports_the_load_error() {
-        let result = engine_for_language(None).warm_up().await;
+        let result = engine_for_language(None).load_model().await;
         assert!(matches!(result, Err(SpeechError::ModelLoadFailed)));
     }
 }

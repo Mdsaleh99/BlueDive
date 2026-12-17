@@ -432,7 +432,10 @@ mod tests {
         let mut segmenter = segmenter(SegmentationMode::HandsFree, voice_then_quiet(20, 400));
         let utterances = segmenter.push_samples(&samples_for(420));
         assert_eq!(utterances.len(), 1);
-        assert!(utterances[0].duration() < Duration::from_secs(2));
+        assert!(
+            utterances[0].samples.len() < 2 * 16_000,
+            "the phrase ended well before the cap"
+        );
     }
 
     #[test]

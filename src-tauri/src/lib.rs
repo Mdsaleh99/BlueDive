@@ -36,13 +36,6 @@ mod quick;
 mod safety;
 mod secrets;
 mod session;
-// Voice is built up task by task; it is wired into the app in the "connect voice" task, and
-// this attribute (which then fails to compile as unfulfilled) is removed there.
-#[expect(
-    dead_code,
-    unused_imports,
-    reason = "voice is not connected to the app yet"
-)]
 mod voice;
 mod win;
 
@@ -57,6 +50,8 @@ use session::AppState;
 use std::sync::Arc;
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use voice::commands::VOICE_HOLD_SHORTCUT;
+use voice::{VoiceState, build_voice_state};
 use win::hook::InputWatcher;
 
 /// Summons the Dock, or, if it is already showing, stops the current run and hides it.
@@ -112,10 +107,13 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(|app| {
+            let secrets = Arc::new(KeyringStore);
+            let voice = build_voice_state(app.handle(), secrets.clone())?;
             let state = AppState::new(
-                Arc::new(KeyringStore),
+                secrets,
                 Arc::new(DxgiCapture::new()?),
                 Arc::new(WindowsLauncher),
+                voice.controller(),
             );
 
             // Esc pressed twice stops the current run, whatever else is happening. Touching the
@@ -127,6 +125,7 @@ pub fn run() {
                 Err(error) => tracing::warn!(%error, "Esc-twice stop is unavailable"),
             }
             app.manage(state);
+            app.manage(voice);
 
             app.global_shortcut()
                 .on_shortcut(TOGGLE_SHORTCUT, |app, _shortcut, event| {
@@ -134,6 +133,21 @@ pub fn run() {
                         toggle_dock(app);
                     }
                 })?;
+
+            // Hold Ctrl+Alt+V to talk. If another program owns the key, voice by key is
+            // unavailable but everything else (typing, the hands-free button) still works.
+            if let Err(error) =
+                app.global_shortcut()
+                    .on_shortcut(VOICE_HOLD_SHORTCUT, |app, _shortcut, event| {
+                        let voice = app.state::<VoiceState>();
+                        match event.state {
+                            ShortcutState::Pressed => voice.hold_to_talk_pressed(app),
+                            ShortcutState::Released => voice.hold_to_talk_released(app),
+                        }
+                    })
+            {
+                tracing::warn!(%error, "the hold-to-talk key could not be registered");
+            }
 
             // The Dock is the front door, so it is there from the start.
             if let Err(error) = OverlayWindow::new(app.handle().clone()).summon() {
@@ -150,6 +164,16 @@ pub fn run() {
             session::delete_key,
             overlay::hide_overlay,
             open_dashboard,
+            voice::commands::get_voice_settings,
+            voice::commands::save_voice_settings,
+            voice::commands::list_voice_models,
+            voice::commands::download_voice_model,
+            voice::commands::cancel_voice_model_download,
+            voice::commands::remove_voice_model,
+            voice::commands::list_input_devices,
+            voice::commands::start_hands_free,
+            voice::commands::stop_hands_free,
+            voice::commands::test_microphone,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the BlueDive application");

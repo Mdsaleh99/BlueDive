@@ -23,6 +23,10 @@ pub trait SpeechToText: Send + Sync {
     /// phrase would be slow and costly). False if it is fast enough to transcribe each phrase
     /// while the user is still talking.
     fn prefers_whole_clip(&self) -> bool;
+
+    /// Starts getting ready (for example loading a model) so the first phrase is not slowed by it.
+    /// Called the moment listening starts. Engines with nothing to prepare do nothing.
+    async fn warm_up(&self) {}
 }
 
 /// Why speech could not be turned into words. Messages are full sentences and never contain
@@ -31,8 +35,6 @@ pub trait SpeechToText: Send + Sync {
 pub enum SpeechError {
     #[error("Listening was stopped.")]
     Cancelled,
-    #[error("The speech model \"{0}\" is not downloaded. Download it in Settings > Voice.")]
-    ModelNotInstalled(String),
     #[error("The speech model could not be loaded. Try downloading it again in Settings > Voice.")]
     ModelLoadFailed,
     #[error("The speech model failed while listening. Try again.")]
@@ -103,7 +105,6 @@ mod tests {
     fn speech_error_messages_never_include_audio_or_words() {
         let errors = [
             SpeechError::Cancelled,
-            SpeechError::ModelNotInstalled("whisper-base".into()),
             SpeechError::ModelLoadFailed,
             SpeechError::EngineFailed,
             SpeechError::LanguageNotSupported,

@@ -80,6 +80,7 @@ impl EngineCache {
     }
 
     /// True while `model_id` is loaded.
+    #[cfg(test)]
     pub async fn is_loaded(&self, model_id: &str) -> bool {
         self.slot
             .lock()

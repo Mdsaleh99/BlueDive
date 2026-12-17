@@ -497,6 +497,11 @@ async fn run_session(
     release: Arc<Notify>,
     cancel: CancellationToken,
 ) {
+    // Models take seconds to load, so loading starts now, while the user is still talking,
+    // instead of after they finish.
+    let engine_to_warm_up = Arc::clone(&resources.engine);
+    tokio::spawn(async move { engine_to_warm_up.warm_up().await });
+
     // Opening takes a few milliseconds; it runs here rather than on the key-press thread.
     let source = match (dependencies.open_source)(resources.input_device_name.as_deref()) {
         Ok(source) => source,
@@ -617,6 +622,7 @@ mod tests {
         texts: Mutex<VecDeque<String>>,
         calls: AtomicUsize,
         sample_counts: Mutex<Vec<usize>>,
+        warm_ups: AtomicUsize,
         whole_clip: bool,
     }
 
@@ -626,6 +632,7 @@ mod tests {
                 texts: Mutex::new(texts.iter().map(|text| (*text).to_string()).collect()),
                 calls: AtomicUsize::new(0),
                 sample_counts: Mutex::new(Vec::new()),
+                warm_ups: AtomicUsize::new(0),
                 whole_clip,
             })
         }
@@ -654,6 +661,9 @@ mod tests {
         }
         fn prefers_whole_clip(&self) -> bool {
             self.whole_clip
+        }
+        async fn warm_up(&self) {
+            self.warm_ups.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -755,6 +765,19 @@ mod tests {
         h.controller.begin_hold_to_talk();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(h.sources_opened.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_engine_is_warmed_up_the_moment_listening_starts() {
+        let h = harness(
+            ScriptOptions::playing(tone(500)),
+            SequenceEngine::new(&["x"], false),
+        );
+        h.controller.begin_hold_to_talk();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(h.engine.warm_ups.load(Ordering::SeqCst), 1);
+        assert_eq!(h.engine.calls(), 0, "warming up transcribes nothing");
+        h.controller.stop_everything();
     }
 
     #[tokio::test(start_paused = true)]

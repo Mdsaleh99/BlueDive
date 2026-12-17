@@ -5,7 +5,6 @@
 //! or sound.
 
 use std::fmt;
-use std::time::Duration;
 
 /// The sample rate every speech engine receives: 16 kHz, mono. Whisper, Parakeet and Gemini all
 /// accept it, and it is the rate the voice detector works at.
@@ -15,13 +14,6 @@ pub const SPEECH_SAMPLE_RATE: u32 = 16_000;
 #[derive(Clone, PartialEq)]
 pub struct Utterance {
     pub samples: Vec<f32>,
-}
-
-impl Utterance {
-    /// How long the speech lasts.
-    pub fn duration(&self) -> Duration {
-        Duration::from_secs_f64(self.samples.len() as f64 / f64::from(SPEECH_SAMPLE_RATE))
-    }
 }
 
 impl fmt::Debug for Utterance {
@@ -70,13 +62,5 @@ mod tests {
         let shown = format!("{transcript:?}");
         assert!(!shown.contains("open notepad"));
         assert!(shown.contains("12"));
-    }
-
-    #[test]
-    fn one_second_of_samples_lasts_one_second() {
-        let utterance = Utterance {
-            samples: vec![0.0; SPEECH_SAMPLE_RATE as usize],
-        };
-        assert_eq!(utterance.duration(), Duration::from_secs(1));
     }
 }

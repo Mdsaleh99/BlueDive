@@ -27,13 +27,13 @@ use url::Url;
 
 /// The only provider supported so far. Provider names are checked against an allow-list so the
 /// interface cannot create arbitrary Credential Manager entries.
-const PROVIDER_GEMINI: &str = "gemini";
+pub(crate) const PROVIDER_GEMINI: &str = "gemini";
 /// Model that plans the actions when the interface does not name one. It accepts the
 /// computer-use tool on the live API (see `docs/gemini-contract.md`).
 const DEFAULT_MODEL: &str = "gemini-3.5-flash";
 /// Model that answers the small "is the goal already reached?" question. It is a quick yes/no,
 /// so the cheapest model is the right one whatever model plans the actions.
-const PROGRESS_MODEL: &str = "gemini-3.5-flash-lite";
+pub(crate) const PROGRESS_MODEL: &str = "gemini-3.5-flash-lite";
 /// After a run starts, input from the user is ignored for this long. Moving the mouse away from
 /// the Start button is not "taking over".
 const TAKEOVER_GRACE: Duration = Duration::from_secs(2);
@@ -41,6 +41,13 @@ const TAKEOVER_GRACE: Duration = Duration::from_secs(2);
 const MAX_GOAL_LEN: usize = 2_000;
 /// Events buffered between the agent and the interface. Bounded on purpose (see the agent).
 const EVENT_BUFFER: usize = 64;
+
+/// Stops listening to the microphone. A trait so the shared stop path can be tested without a
+/// microphone.
+pub trait VoiceStop: Send + Sync {
+    /// Stops any listening and returns whether anything was listening.
+    fn stop_everything(&self) -> bool;
+}
 
 /// A run that is in progress (or has just finished).
 struct ActiveRun {
@@ -71,6 +78,8 @@ pub struct AppState {
     /// One screen-capture session shared by every run, so it is not set up again each time.
     capture: Arc<dyn Capture>,
     launcher: Arc<dyn AppLauncher>,
+    /// Stopping a run also stops listening, so every stop key ends everything at once.
+    voice: Arc<dyn VoiceStop>,
     run: RunSlot,
     confirm: ConfirmSlot,
 }
@@ -80,11 +89,13 @@ impl AppState {
         secrets: Arc<dyn SecretStore>,
         capture: Arc<dyn Capture>,
         launcher: Arc<dyn AppLauncher>,
+        voice: Arc<dyn VoiceStop>,
     ) -> Self {
         Self {
             secrets,
             capture,
             launcher,
+            voice,
             run: Arc::default(),
             confirm: Arc::default(),
         }
@@ -93,15 +104,30 @@ impl AppState {
     /// A handle that can cancel the current run from any thread (used by the Esc-twice hook).
     pub fn stop_handler(&self) -> impl Fn() + Send + 'static {
         let run = Arc::clone(&self.run);
+        let voice = Arc::clone(&self.voice);
         move || {
+            voice.stop_everything();
             cancel_current(&run);
         }
     }
 
-    /// Cancels the run that is going, exactly as the Stop button does. Returns whether there was
-    /// one, so the caller can tell "stopped a run" from "nothing was running".
+    /// Cancels the run that is going and stops listening, exactly as the Stop button does.
+    /// Returns whether either was going, so the caller can tell "stopped something" from "nothing
+    /// was happening".
     pub fn stop_current_run(&self) -> bool {
-        cancel_current(&self.run)
+        // Both are always stopped: `||` would skip the second when the first was going.
+        let stopped_listening = self.voice.stop_everything();
+        let stopped_run = cancel_current(&self.run);
+        stopped_listening || stopped_run
+    }
+
+    /// Whether an agent run is going right now.
+    pub fn is_run_active(&self) -> bool {
+        self.run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(ActiveRun::is_running)
     }
 
     /// A handle for the input hook to call when the user touches the mouse or keyboard. It
@@ -299,7 +325,7 @@ pub async fn start_run(
 /// Stops the current run, if any.
 #[tauri::command]
 pub fn stop_run(state: State<'_, AppState>) {
-    cancel_current(&state.run);
+    state.stop_current_run();
 }
 
 /// Delivers the user's yes or no to a pending confirmation.
@@ -369,6 +395,67 @@ mod tests {
     #[test]
     fn user_input_never_stops_a_run_that_is_waiting_for_an_answer() {
         assert!(!should_take_over(true, Duration::from_secs(60), true));
+    }
+
+    /// Counts how often it was asked to stop, and says it was listening the first time.
+    struct FakeVoice {
+        was_listening: AtomicBool,
+        stops: std::sync::atomic::AtomicUsize,
+    }
+
+    impl VoiceStop for FakeVoice {
+        fn stop_everything(&self) -> bool {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            self.was_listening.swap(false, Ordering::SeqCst)
+        }
+    }
+
+    fn state_with(voice: Arc<FakeVoice>) -> AppState {
+        AppState::new(
+            Arc::new(crate::secrets::MemoryStore::default()),
+            Arc::new(crate::testing::FakeCapture::changing()),
+            Arc::new(crate::testing::FakeLauncher::default()),
+            voice,
+        )
+    }
+
+    fn fake_voice(was_listening: bool) -> Arc<FakeVoice> {
+        Arc::new(FakeVoice {
+            was_listening: AtomicBool::new(was_listening),
+            stops: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    #[test]
+    fn stopping_the_run_also_stops_voice() {
+        let voice = fake_voice(true);
+        let state = state_with(Arc::clone(&voice));
+        assert!(
+            state.stop_current_run(),
+            "it was listening, so something stopped"
+        );
+        assert_eq!(voice.stops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn stopping_when_nothing_is_going_reports_that_nothing_stopped() {
+        let voice = fake_voice(false);
+        let state = state_with(Arc::clone(&voice));
+        assert!(!state.stop_current_run());
+        assert_eq!(
+            voice.stops.load(Ordering::SeqCst),
+            1,
+            "voice is always asked"
+        );
+        assert!(!state.is_run_active());
+    }
+
+    #[test]
+    fn the_esc_twice_stop_handler_also_stops_voice() {
+        let voice = fake_voice(true);
+        let state = state_with(Arc::clone(&voice));
+        (state.stop_handler())();
+        assert_eq!(voice.stops.load(Ordering::SeqCst), 1);
     }
 
     #[test]

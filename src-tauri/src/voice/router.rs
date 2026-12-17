@@ -168,6 +168,13 @@ impl SpeechToText for EngineRouter {
         Err(last_error)
     }
 
+    /// Prepares every engine, because the first one may fail and the next must be ready.
+    async fn warm_up(&self) {
+        for engine in &self.engines {
+            engine.warm_up().await;
+        }
+    }
+
     /// Follows the engine that runs first, because that is the one the recording is meant for.
     fn prefers_whole_clip(&self) -> bool {
         self.engines

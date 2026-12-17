@@ -7,6 +7,7 @@
 
 use super::clearance::PixelRect;
 use super::status::{OverlayState, OverlayStatus};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 use thiserror::Error;
 
@@ -16,8 +17,38 @@ pub const OVERLAY_WINDOW_LABEL: &str = "overlay";
 /// The event the Dock's interface listens to for status updates.
 pub const OVERLAY_STATUS_EVENT: &str = "overlay-status";
 
+/// The event that carries the words the user just spoke. The Dock puts them in its text field as
+/// if they had been typed, so voice cannot skip the safety gate or the Drive consent.
+pub const OVERLAY_TRANSCRIPT_EVENT: &str = "overlay-transcript";
+
+/// The event that carries how loud the user is speaking, for the Dock's listening animation.
+pub const OVERLAY_LEVEL_EVENT: &str = "overlay-level";
+
+/// The event that says hands-free listening was turned on or off, including when it turns itself
+/// off after a minute of silence.
+pub const OVERLAY_HANDS_FREE_EVENT: &str = "overlay-hands-free";
+
 /// Gap between the top edge of the screen and the Dock, in logical pixels.
 const TOP_MARGIN_LOGICAL_PIXELS: f64 = 12.0;
+
+/// The payload of [`OVERLAY_TRANSCRIPT_EVENT`]: the words and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TranscriptPayload {
+    pub text: String,
+}
+
+/// The payload of [`OVERLAY_LEVEL_EVENT`]: a number from 0 (silence) to 1 (loud) and nothing else.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LevelPayload {
+    pub level: f32,
+}
+
+/// The payload of [`OVERLAY_HANDS_FREE_EVENT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandsFreePayload {
+    pub is_on: bool,
+}
 
 /// What can go wrong while controlling the Dock. None of these should ever stop a run.
 #[derive(Debug, Error)]
@@ -97,6 +128,27 @@ impl OverlayWindow {
         );
         window.emit(OVERLAY_STATUS_EVENT, status)?;
         Ok(())
+    }
+
+    /// Tells the Dock the words the user spoke.
+    pub fn publish_transcript(&self, text: String) -> Result<(), OverlayError> {
+        Ok(self
+            .window()?
+            .emit(OVERLAY_TRANSCRIPT_EVENT, TranscriptPayload { text })?)
+    }
+
+    /// Tells the Dock how loud the user is speaking.
+    pub fn publish_level(&self, level: f32) -> Result<(), OverlayError> {
+        Ok(self
+            .window()?
+            .emit(OVERLAY_LEVEL_EVENT, LevelPayload { level })?)
+    }
+
+    /// Tells the Dock that hands-free listening is now on or off.
+    pub fn publish_hands_free(&self, is_on: bool) -> Result<(), OverlayError> {
+        Ok(self
+            .window()?
+            .emit(OVERLAY_HANDS_FREE_EVENT, HandsFreePayload { is_on })?)
     }
 
     /// The screen pixels the Dock covers right now, or `None` when it is not on screen.
@@ -236,6 +288,35 @@ mod tests {
         ] {
             assert!(!hides_from_screen_capture(state), "{state:?}");
         }
+    }
+
+    #[test]
+    fn listening_neither_takes_the_keyboard_nor_hides_from_capture() {
+        // Hold-to-talk starts while the user is typing somewhere else, so the Dock must not steal
+        // that focus, and nothing is being driven yet, so there is nothing to hide.
+        assert!(!takes_keyboard_focus(OverlayState::Listening));
+        assert!(!hides_from_screen_capture(OverlayState::Listening));
+    }
+
+    #[test]
+    fn a_transcript_event_payload_has_only_a_text_field() {
+        let json = serde_json::to_value(TranscriptPayload {
+            text: "open notepad".into(),
+        })
+        .unwrap();
+        assert_eq!(json, serde_json::json!({ "text": "open notepad" }));
+    }
+
+    #[test]
+    fn the_level_event_payload_has_only_a_level_field() {
+        let json = serde_json::to_value(LevelPayload { level: 0.5 }).unwrap();
+        assert_eq!(json, serde_json::json!({ "level": 0.5 }));
+    }
+
+    #[test]
+    fn the_hands_free_event_payload_uses_the_interface_spelling() {
+        let json = serde_json::to_value(HandsFreePayload { is_on: true }).unwrap();
+        assert_eq!(json, serde_json::json!({ "isOn": true }));
     }
 
     #[test]

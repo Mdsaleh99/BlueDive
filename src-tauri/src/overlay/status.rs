@@ -10,16 +10,19 @@ use serde::Serialize;
 
 /// The longest detail line the Dock shows, in characters. Longer text is cut with an ellipsis.
 const MAX_DETAIL_CHARACTERS: usize = 40;
+/// A problem is the one line the user must be able to read to fix something (for example "Windows
+/// is blocking the microphone"), so it may be longer than an ordinary status.
+const MAX_PROBLEM_CHARACTERS: usize = 120;
 
 /// The state the Dock's logo and status pill are in.
 ///
-/// The interface also knows two more states, `ready` and `listening`, which belong to the
-/// voice feature and are not produced here yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OverlayState {
     /// BlueDive is idle and waiting for the user to type a goal.
     Ready,
+    /// The microphone is open and BlueDive is listening to the user.
+    Listening,
     /// The model is working out the next step.
     Thinking,
     /// BlueDive is performing (or, in dry-run mode, pretending to perform) an action.
@@ -58,6 +61,31 @@ impl OverlayStatus {
     /// The status shown while the Dock waits for a goal.
     pub fn ready() -> Self {
         Self::new(OverlayState::Ready, "")
+    }
+
+    /// The status shown while the microphone is open.
+    pub fn listening() -> Self {
+        Self::new(OverlayState::Listening, "Listening")
+    }
+
+    /// The status shown while the last spoken phrase is being turned into words.
+    pub fn transcribing() -> Self {
+        Self::new(OverlayState::Thinking, "Transcribing")
+    }
+
+    /// The status shown when the user spoke but nothing usable was heard.
+    pub fn heard_nothing() -> Self {
+        Self::new(OverlayState::Ready, "Didn't catch that")
+    }
+
+    /// The status shown when voice could not work. `message` is a full sentence that says what to
+    /// do, so it is cut later than an ordinary status line.
+    pub fn voice_problem(message: &str) -> Self {
+        Self {
+            state: OverlayState::Error,
+            detail: shorten_to(message, MAX_PROBLEM_CHARACTERS),
+            countdown_seconds: None,
+        }
     }
 
     /// The status shown the moment a run starts, before the agent has said anything.
@@ -168,11 +196,16 @@ fn describe_wait(seconds: u64) -> String {
 
 /// Cuts `text` to [`MAX_DETAIL_CHARACTERS`] characters, adding an ellipsis when it was longer.
 fn shorten(text: &str) -> String {
+    shorten_to(text, MAX_DETAIL_CHARACTERS)
+}
+
+/// Cuts `text` to `limit` characters, adding an ellipsis when it was longer.
+fn shorten_to(text: &str, limit: usize) -> String {
     let text = text.trim();
-    if text.chars().count() <= MAX_DETAIL_CHARACTERS {
+    if text.chars().count() <= limit {
         return text.to_string();
     }
-    let kept: String = text.chars().take(MAX_DETAIL_CHARACTERS - 1).collect();
+    let kept: String = text.chars().take(limit - 1).collect();
     format!("{}…", kept.trim_end())
 }
 
@@ -186,6 +219,35 @@ mod tests {
 
     fn status_of(event: &Event) -> OverlayStatus {
         OverlayStatus::from_event(event).expect("this event changes the Dock")
+    }
+
+    #[test]
+    fn the_listening_state_serializes_as_listening() {
+        let json = serde_json::to_string(&OverlayStatus::listening()).unwrap();
+        assert!(json.contains("\"state\":\"listening\""), "{json}");
+    }
+
+    #[test]
+    fn transcribing_shows_as_thinking_with_its_own_words() {
+        let status = OverlayStatus::transcribing();
+        assert_eq!(status.state, OverlayState::Thinking);
+        assert_eq!(status.detail, "Transcribing");
+        assert_eq!(status.countdown_seconds, None);
+    }
+
+    #[test]
+    fn a_voice_problem_keeps_a_sentence_that_an_ordinary_status_would_cut() {
+        let sentence = "Windows is blocking the microphone. Open Settings > Privacy > Microphone and allow it.";
+        let status = OverlayStatus::voice_problem(sentence);
+        assert_eq!(status.state, OverlayState::Error);
+        assert_eq!(status.detail, sentence);
+    }
+
+    #[test]
+    fn an_extremely_long_voice_problem_is_still_cut() {
+        let status = OverlayStatus::voice_problem(&"word ".repeat(100));
+        assert!(status.detail.chars().count() <= MAX_PROBLEM_CHARACTERS);
+        assert!(status.detail.ends_with('…'));
     }
 
     #[test]

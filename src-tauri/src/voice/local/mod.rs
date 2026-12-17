@@ -8,7 +8,7 @@
 mod cache;
 mod lazy;
 
-pub use cache::EngineCache;
+pub use cache::{DEFAULT_IDLE_TIMEOUT, EngineCache};
 pub use lazy::LazyLocalEngine;
 
 use super::models::{LanguageSupport, ModelFamily, VoiceModel};

@@ -15,6 +15,8 @@
 //! |------------|-------------------------------------------------------------------|
 //! | `audio`    | The audio and text types that move through the pipeline           |
 //! | `cloud`    | Speech-to-text in Google's cloud with the user's Gemini key       |
+//! | `commands` | The commands the interface calls, and the shared voice state       |
+//! | `doctor`   | The microphone check                                               |
 //! | `engine`   | The interface every speech-to-text engine implements              |
 //! | `error`    | One error type for everything voice can fail at                   |
 //! | `local`    | Whisper and Parakeet running on this computer, kept warm in memory |
@@ -27,6 +29,8 @@
 
 mod audio;
 mod cloud;
+pub mod commands;
+mod doctor;
 mod engine;
 mod error;
 mod local;
@@ -40,25 +44,15 @@ mod wake_word;
 
 pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
 pub use cloud::GeminiSpeechEngine;
+pub use commands::{VoiceState, build_voice_state};
+pub use doctor::{MicrophoneReport, run_microphone_check};
 pub use engine::{SpeechError, SpeechToText};
 pub use error::VoiceError;
-pub use local::{EngineCache, LazyLocalEngine, LocalSpeechEngine, ModelLoader, loader_for};
-pub use microphone::{
-    DeviceChoice, InputDeviceInfo, Microphone, MicrophoneError, MicrophoneStream, STALL_TIMEOUT,
-    StallWatch, choose_device, describe_capture_error,
-};
-pub use models::{
-    DownloadProgress, FileFetcher, HuggingFaceFetcher, LanguageSupport, ModelFamily, ModelFile,
-    ModelStore, VoiceModel, catalog, download_model, find_model,
-};
-pub use prepare::{
-    AudioResampler, EarshotDetector, SegmentationMode, SpeechSegmenter, VoiceDetector, input_level,
-};
-pub use router::{EngineRouter, Route, RoutePlan, SpeechUse, local_model_to_use, plan_routes};
+pub use local::{DEFAULT_IDLE_TIMEOUT, EngineCache, LazyLocalEngine};
+pub use microphone::{InputDeviceInfo, Microphone};
+pub use router::{EngineRouter, Route, SpeechUse, local_model_to_use, plan_routes};
 pub use session::{
-    AudioSource, DetectorFactory, LevelSink, OutcomeSink, ResourceProvider, SessionDependencies,
-    SessionResources, SourceOpener, VoiceController, VoiceOutcome, new_earshot_detector,
-    open_real_microphone,
+    LevelSink, OutcomeSink, ResourceProvider, SessionDependencies, SessionResources,
+    VoiceController, VoiceOutcome, new_earshot_detector, open_real_microphone,
 };
-pub use settings::{SpeechEngineChoice, VoiceSettings, load_voice_settings, save_voice_settings};
-pub use wake_word::{is_stop_phrase, strip_wake_word};
+pub use settings::{VoiceSettings, load_voice_settings};
