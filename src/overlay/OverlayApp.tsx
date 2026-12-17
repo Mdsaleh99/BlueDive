@@ -1,3 +1,4 @@
+import { useSelectedMode } from "../hooks/useSelectedMode";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { Text } from "@radix-ui/themes";
 import { VisuallyHidden } from "radix-ui";
@@ -20,7 +21,6 @@ import {
 import type { OverlayStatus } from "./overlayStatus";
 import { announcementFor, dismissDelayMilliseconds, isStoppable } from "./statusModel";
 import { useCountdown } from "./useCountdown";
-import { useDockRunMode } from "./useDockRunMode";
 import { useElapsedSeconds } from "./useElapsedSeconds";
 import { useHandsFreeMode } from "./useHandsFreeMode";
 import { useMicrophoneLevel } from "./useMicrophoneLevel";
@@ -34,7 +34,7 @@ import { useTranscriptReview } from "./useTranscriptReview";
  */
 export function OverlayApp() {
   const status = useOverlayStatus();
-  const runMode = useDockRunMode(status?.state === "ready");
+  const { mode: runMode } = useSelectedMode();
   const [commandProblem, setCommandProblem] = useState<string | null>(null);
 
   // A new status from the core replaces any earlier "could not do that" message.
@@ -77,16 +77,16 @@ export function OverlayApp() {
    *  written for the user ("Type what you want first", or a missing API key). */
   const handleGoalSubmit = async (goal: string) => {
     try {
-      await startRunFromDock(goal, runMode.mode);
+      await startRunFromDock(goal, runMode);
     } catch (startError) {
       console.error("Could not start the run:", startError);
       setCommandProblem(typeof startError === "string" ? startError : "Could not start the run.");
     }
   };
 
-  // Spoken words are reviewed (Drive only) and then started exactly like typed ones.
+  // Spoken words are reviewed (acting modes only) and then started exactly like typed ones.
   const review = useTranscriptReview({
-    mode: runMode.mode,
+    mode: runMode,
     readReviewSeconds,
     submitGoal: (goal) => void handleGoalSubmit(goal),
   });
@@ -163,7 +163,6 @@ export function OverlayApp() {
                     onOpenDashboard={() => void handleDashboardClick()}
                     onDismiss={() => void handleDismiss()}
                     review={review}
-                    runMode={runMode}
                     isHandsFreeOn={handsFree.isHandsFreeOn}
                     onStartHandsFree={() => void handsFree.startHandsFree()}
                     onStopHandsFree={() => void handsFree.stopHandsFree()}

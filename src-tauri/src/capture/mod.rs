@@ -15,7 +15,6 @@ mod thumbnail;
 use crate::geometry::ScreenMetrics;
 use async_trait::async_trait;
 use image::buffer::ConvertBuffer;
-use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, ImageBuffer, ImageEncoder, Rgb, Rgba, codecs::jpeg::JpegEncoder};
 use std::sync::Arc;
 
@@ -66,6 +65,43 @@ pub trait Capture: Send + Sync {
     async fn glance(&self) -> Result<Thumbnail, CaptureError>;
 }
 
+/// Shrinks RGBA pixels and drops the alpha channel. The resize uses SIMD instructions
+/// (`fast_image_resize`), which its author measures at over twenty times the speed of the
+/// `image` crate's resize for the same smoothing, and screenshot time is on the critical path of
+/// every turn. Bilinear smoothing is what the old `Triangle` filter was.
+fn shrink_to_rgb(
+    rgba: &[u8],
+    (width, height): (u32, u32),
+    (target_width, target_height): (u32, u32),
+) -> Result<ImageBuffer<Rgb<u8>, Vec<u8>>, CaptureError> {
+    let source = fast_image_resize::images::ImageRef::new(
+        width,
+        height,
+        rgba,
+        fast_image_resize::PixelType::U8x4,
+    )
+    .map_err(|_| CaptureError::BadBuffer)?;
+    let mut shrunk = fast_image_resize::images::Image::new(
+        target_width,
+        target_height,
+        fast_image_resize::PixelType::U8x4,
+    );
+    let options = fast_image_resize::ResizeOptions::new().resize_alg(
+        fast_image_resize::ResizeAlg::Convolution(fast_image_resize::FilterType::Bilinear),
+    );
+    fast_image_resize::Resizer::new()
+        .resize(&source, &mut shrunk, &options)
+        .map_err(|error| CaptureError::Encode(error.to_string()))?;
+    let rgb_pixels: Vec<u8> = shrunk
+        .buffer()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[red, green, blue, _alpha]| [red, green, blue])
+        .collect();
+    ImageBuffer::from_raw(target_width, target_height, rgb_pixels).ok_or(CaptureError::BadBuffer)
+}
+
 impl Frame {
     /// Builds a frame from raw RGBA pixels of a monitor whose top-left corner is at `origin`.
     /// The pixels are only borrowed: nothing is copied unless the image must be resized.
@@ -76,16 +112,15 @@ impl Frame {
         origin: (i32, i32),
     ) -> Result<Self, CaptureError> {
         let thumbnail = Thumbnail::from_rgba(rgba, width, height).ok_or(CaptureError::BadBuffer)?;
-        let image = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width, height, rgba)
-            .ok_or(CaptureError::BadBuffer)?;
-
         // JPEG has no transparency, so the (always opaque) alpha channel is dropped on the way.
         let (target_width, target_height) = fit_within(width, height, MAX_LONG_EDGE);
         let rgb: ImageBuffer<Rgb<u8>, Vec<u8>> = if (target_width, target_height) == (width, height)
         {
-            image.convert()
+            ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width, height, rgba)
+                .ok_or(CaptureError::BadBuffer)?
+                .convert()
         } else {
-            imageops::resize(&image, target_width, target_height, FilterType::Triangle).convert()
+            shrink_to_rgb(rgba, (width, height), (target_width, target_height))?
         };
 
         let mut jpeg = Vec::new();

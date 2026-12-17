@@ -1,46 +1,24 @@
-import { Callout, Container, Flex, Heading, Text } from "@radix-ui/themes";
-import { useState } from "react";
+import { Button, Callout, Container, Flex, Heading, Text } from "@radix-ui/themes";
+import { ActingPermission } from "./components/ActingPermission";
 import { ActionLog } from "./components/ActionLog";
-import { CommandBar } from "./components/CommandBar";
 import { ConfirmPrompt } from "./components/ConfirmPrompt";
-import { ConsentDialog } from "./components/ConsentDialog";
+import { ModesOverview } from "./components/ModesOverview";
 import { Settings } from "./components/Settings";
 import { VoiceSettings } from "./features/voice/VoiceSettings";
 import { tauriVoiceApi } from "./features/voice/voiceApi";
+import { useActingConsent } from "./hooks/useActingConsent";
 import { useRun } from "./hooks/useRun";
-import { type Mode, tauriApi } from "./lib/api";
+import { useSelectedMode } from "./hooks/useSelectedMode";
+import { tauriApi } from "./lib/api";
 
-/** The whole window: command bar, action log, and settings. */
+/**
+ * The whole window: the log of the current run, and settings. Goals are not typed here: the Dock
+ * (Ctrl+Alt+Space) is where BlueDive is told what to do, by typing or by voice.
+ */
 export default function App() {
   const run = useRun(tauriApi);
-  const [mode, setMode] = useState<Mode>("dry-run");
-  const [driveConsented, setDriveConsented] = useState(false);
-  const [askingConsent, setAskingConsent] = useState(false);
-  const [consentProblem, setConsentProblem] = useState<string | null>(null);
-
-  /** Drive mode needs explicit consent once per session. */
-  function chooseMode(next: Mode) {
-    if (next === "drive" && !driveConsented) {
-      setAskingConsent(true);
-    } else {
-      setMode(next);
-    }
-  }
-
-  /** Records the agreement in the core, which checks it for every run, then switches to Drive. */
-  async function acceptDriveConsent() {
-    try {
-      await tauriApi.grantDriveConsent();
-      setConsentProblem(null);
-      setDriveConsented(true);
-      setMode("drive");
-    } catch (consentError) {
-      console.error("Could not record the Drive mode agreement:", consentError);
-      setConsentProblem("Could not turn on Drive mode. Please try again.");
-    } finally {
-      setAskingConsent(false);
-    }
-  }
+  const actingConsent = useActingConsent(tauriApi);
+  const selectedMode = useSelectedMode();
 
   return (
     <Container asChild size="2" p="4">
@@ -49,21 +27,27 @@ export default function App() {
           <header>
             <Heading size="6">BlueDive</Heading>
             <Text as="p" size="2" color="gray">
-              Tell it what to do. It looks at your screen and does it. Esc twice stops it.
+              Press Ctrl+Alt+Space to open the Dock and tell BlueDive what to do. Esc twice stops it.
             </Text>
           </header>
 
-          <CommandBar
-            running={run.running}
-            mode={mode}
-            onModeChange={chooseMode}
-            onRun={(goal) => void run.start(goal, mode)}
-            onStop={run.stop}
+          <ModesOverview
+            selectedMode={selectedMode.mode}
+            isActingAllowed={actingConsent.isAllowed}
+            problem={selectedMode.problem}
+            onChoose={(mode) => void selectedMode.choose(mode)}
           />
-          {consentProblem !== null && (
-            <Callout.Root color="red" role="alert">
-              <Callout.Text>{consentProblem}</Callout.Text>
-            </Callout.Root>
+          <ActingPermission
+            isAllowed={actingConsent.isAllowed}
+            problem={actingConsent.problem}
+            onGrant={actingConsent.grant}
+          />
+          {run.running && (
+            <Flex justify="end">
+              <Button color="red" onClick={() => void run.stop()}>
+                Stop
+              </Button>
+            </Flex>
           )}
           {run.error && (
             <Callout.Root color="red" role="alert">
@@ -75,12 +59,6 @@ export default function App() {
           <VoiceSettings api={tauriVoiceApi} />
         </Flex>
 
-        {askingConsent && (
-          <ConsentDialog
-            onAccept={() => void acceptDriveConsent()}
-            onCancel={() => setAskingConsent(false)}
-          />
-        )}
         {run.confirm && <ConfirmPrompt request={run.confirm} onAnswer={run.answer} />}
       </main>
     </Container>

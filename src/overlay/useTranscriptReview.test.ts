@@ -51,7 +51,7 @@ describe("useTranscriptReview", () => {
     expect(submitGoal).toHaveBeenCalledWith("open notepad");
   });
 
-  it("a_drive_goal_waits_for_the_review_time", async () => {
+  it("an_acting_goal_waits_for_the_review_time", async () => {
     const { result } = await mountReview("drive", 1.5);
     await speak("open notepad");
     expect(submitGoal).not.toHaveBeenCalled();
@@ -70,7 +70,7 @@ describe("useTranscriptReview", () => {
     expect(result.current.pendingGoal).toBeNull();
   });
 
-  it("a_review_time_of_zero_runs_a_drive_goal_at_once", async () => {
+  it("a_review_time_of_zero_runs_an_acting_goal_at_once", async () => {
     const { result } = await mountReview("drive", 0);
     await speak("open notepad");
     expect(submitGoal).toHaveBeenCalledWith("open notepad");

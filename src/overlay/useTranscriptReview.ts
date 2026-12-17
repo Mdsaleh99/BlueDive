@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunMode } from "./overlayCommands";
 import { OVERLAY_TRANSCRIPT_EVENT, isTranscriptPayload } from "./overlayStatus";
+import { ACTING_MODES } from "../lib/modeNames";
 import { useCoreEvent } from "../lib/useCoreEvent";
 import { useCountdown } from "./useCountdown";
 
@@ -8,9 +9,9 @@ import { useCountdown } from "./useCountdown";
 const FALLBACK_REVIEW_SECONDS = 1.5;
 
 interface TranscriptReviewOptions {
-  /** The mode runs started from the Dock use. Only "drive" really clicks and types. */
+  /** The mode runs started from the Dock use. "step" and "drive" really click and type. */
   mode: RunMode;
-  /** Reads how long a spoken Drive goal is shown first; 0 means "start at once". */
+  /** Reads how long a spoken goal is shown first, when the mode acts; 0 means "start at once". */
   readReviewSeconds: () => Promise<number>;
   /** Starts a run for the goal. */
   submitGoal: (goal: string) => void;
@@ -62,7 +63,7 @@ export function useTranscriptReview({
     const goal = spokenText.trim();
     if (goal === "") return;
     const { mode: currentMode, readReviewSeconds: read, submitGoal: submit } = latest.current;
-    if (currentMode !== "drive") {
+    if (!ACTING_MODES.has(currentMode)) {
       submit(goal);
       return;
     }

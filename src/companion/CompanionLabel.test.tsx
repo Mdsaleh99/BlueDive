@@ -13,12 +13,12 @@ function renderLabel(action: CompanionAction) {
 
 describe("CompanionLabel", () => {
   it("shows_a_preview_with_would", () => {
-    renderLabel({ kind: "click", x: 500, y: 400, label: "Click", isSimulated: true });
+    renderLabel({ kind: "click", x: 500, y: 400, label: "Click", framing: "wouldDo" });
     expect(screen.getByText("Would click")).toBeInTheDocument();
   });
 
   it("shows_a_real_action_without_would", () => {
-    renderLabel({ kind: "press", x: null, y: null, label: "Press ctrl+t", isSimulated: false });
+    renderLabel({ kind: "press", x: null, y: null, label: "Press ctrl+t", framing: "doing" });
     expect(screen.getByText("Press ctrl+t")).toBeInTheDocument();
   });
 });

@@ -1,6 +1,7 @@
 //! What the agent tells the outside world: why a run ended, progress events for the interface,
 //! and the question it asks the user before risky actions.
 
+use super::run_summary::RunSummary;
 use async_trait::async_trait;
 use serde::Serialize;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 pub enum StopReason {
     /// The goal was reached: the model said so, or the progress check saw it on screen.
     Done(String),
-    /// Dry-run or guide mode: one planning turn was shown and nothing was performed.
+    /// Preview only or Show me how: one planning turn was shown and nothing was performed.
     DryRunComplete,
     /// The user stopped the run (stop button or Esc twice).
     Stopped,
@@ -56,11 +57,11 @@ pub enum Event {
     Executed {
         command: String,
     },
-    /// Dry-run or guide mode: this is what would have happened.
+    /// Preview only or Show me how: this is what would have happened.
     Simulated {
         command: String,
     },
-    /// Dry-run or guide mode: this is what would have needed approval.
+    /// Preview only or Show me how: this is what would have needed approval.
     WouldAsk {
         command: String,
         reason: String,
@@ -96,6 +97,8 @@ pub enum Event {
         /// Time spent waiting for the screen to react and calm down after acting.
         settle_ms: u64,
     },
+    /// How long the run took, in numbers only. Sent just before `Finished`.
+    Summary(RunSummary),
     Finished {
         reason: StopReason,
     },

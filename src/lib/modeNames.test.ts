@@ -5,15 +5,18 @@ describe("mode names", () => {
   it("the_mode_names_in_the_interface_match_what_they_do", () => {
     expect(MODES_IN_ORDER.map((mode) => MODE_PRESENTATION[mode].name)).toEqual([
       "Preview only",
+      "Show me how",
       "One step at a time",
       "Do it for me",
     ]);
   });
 
-  it("only_the_real_mode_says_it_acts_and_the_others_say_they_touch_nothing", () => {
-    expect(MODE_PRESENTATION.drive.explanation).toContain("clicks and types for real");
+  it("the_modes_that_touch_nothing_say_so_and_the_modes_that_act_ask_for_agreement", () => {
     expect(MODE_PRESENTATION["dry-run"].explanation).toContain("Touches nothing");
     expect(MODE_PRESENTATION.guide.explanation).toContain("Touches nothing");
+    expect(MODE_PRESENTATION.step.explanation).toContain("Asks your agreement");
+    expect(MODE_PRESENTATION.drive.explanation).toContain("clicks and types for real");
+    expect(MODE_PRESENTATION.drive.explanation).toContain("Asks your agreement");
   });
 
   it("every_mode_has_a_name_and_a_sentence", () => {

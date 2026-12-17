@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -29,8 +29,10 @@ use url::Url;
 /// interface cannot create arbitrary Credential Manager entries.
 pub(crate) const PROVIDER_GEMINI: &str = "gemini";
 /// Model that plans the actions when the interface does not name one. It accepts the
-/// computer-use tool on the live API (see `docs/gemini-contract.md`).
-const DEFAULT_MODEL: &str = "gemini-3.5-flash";
+/// computer-use tool on the live API (see `docs/gemini-contract.md`). The flash-lite model is the
+/// default because it answered in seconds while plain `gemini-3.5-flash` stalled for minutes on
+/// the same trivial request when this was measured; any model can still be named by the caller.
+const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 /// Model that answers the small "is the goal already reached?" question. It is a quick yes/no,
 /// so the cheapest model is the right one whatever model plans the actions.
 pub(crate) const PROGRESS_MODEL: &str = "gemini-3.5-flash-lite";
@@ -71,11 +73,11 @@ impl ActiveRun {
 
 /// Whether the user has agreed, in this session of the app, to let BlueDive click and type for
 /// real. The agreement is asked for in the dashboard. The core keeps the answer and checks it for
-/// every run, so no window can start a Drive run on its own say-so.
+/// every run, so no window can start a run that acts on its own say-so.
 #[derive(Debug, Default)]
-struct DriveConsent(AtomicBool);
+struct ActingConsent(AtomicBool);
 
-impl DriveConsent {
+impl ActingConsent {
     fn grant(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -98,7 +100,9 @@ pub struct AppState {
     voice: Arc<dyn VoiceStop>,
     /// One Gemini connection reused by every run, so the secure handshake is not repeated.
     connection: SharedConnection,
-    drive_consent: DriveConsent,
+    acting_consent: ActingConsent,
+    /// The mode goals use, chosen from the dashboard or the Dock. Kept here so both windows agree.
+    selected_mode: Mutex<Mode>,
     /// Held while a run is being started, so two goals arriving together cannot both claim the
     /// run slot (the loser would keep running with no way to stop it).
     start_lock: tokio::sync::Mutex<()>,
@@ -120,7 +124,8 @@ impl AppState {
             launcher,
             voice,
             connection: SharedConnection::default(),
-            drive_consent: DriveConsent::default(),
+            acting_consent: ActingConsent::default(),
+            selected_mode: Mutex::new(Mode::default()),
             start_lock: tokio::sync::Mutex::new(()),
             run: Arc::default(),
             confirm: Arc::default(),
@@ -278,17 +283,36 @@ impl Stepper for ChannelStepper {
     }
 }
 
-/// Runs the agent and forwards its events to the interface and to the Dock. Both halves finish
-/// before this returns, so no task is left behind.
+/// The event that carries every run event to the dashboard, whichever window started the run.
+const RUN_EVENT: &str = "run-event";
+/// Sent to every window when the selected mode changes. Its payload is the new mode.
+const MODE_SELECTED_EVENT: &str = "mode-selected";
+
+/// The window that shows the run log.
+const DASHBOARD_WINDOW_LABEL: &str = "main";
+
+/// Everywhere a run's events go: the caller that started the run, the Dock, and the dashboard.
+struct EventDestinations {
+    app: AppHandle,
+    on_event: Channel<Event>,
+    overlay: OverlayWindow,
+}
+
+/// Runs the agent and forwards its events to every destination. All halves finish before this
+/// returns, so no task is left behind.
 async fn run_and_forward(
     agent: Agent,
     goal: String,
     mode: Mode,
-    on_event: Channel<Event>,
-    overlay: OverlayWindow,
+    destinations: EventDestinations,
     cancel: CancellationToken,
     finished: Arc<AtomicBool>,
 ) {
+    let EventDestinations {
+        app,
+        on_event,
+        overlay,
+    } = destinations;
     let (sender, mut receiver) = mpsc::channel::<Event>(EVENT_BUFFER);
     let forwarder = tauri::async_runtime::spawn(async move {
         while let Some(event) = receiver.recv().await {
@@ -297,6 +321,10 @@ async fn run_and_forward(
                 && let Err(error) = overlay.publish(&status)
             {
                 tracing::warn!(%error, "could not update the overlay");
+            }
+            // The dashboard's log is a courtesy too: it may be closed or not loaded yet.
+            if let Err(error) = app.emit_to(DASHBOARD_WINDOW_LABEL, RUN_EVENT, &event) {
+                tracing::debug!(%error, "the dashboard could not be told about a run event");
             }
             // If the interface is gone there is nobody to tell: stop forwarding. Dropping the
             // receiver then makes the agent's next send fail, which ends the run.
@@ -311,16 +339,45 @@ async fn run_and_forward(
     let _ = forwarder.await;
 }
 
-/// Records that the user accepted the Drive mode warning in the dashboard.
+/// Records that the user accepted the warning about clicking and typing, in the dashboard.
 #[tauri::command]
-pub fn grant_drive_consent(state: State<'_, AppState>) {
-    state.drive_consent.grant();
+pub fn grant_acting_consent(state: State<'_, AppState>) {
+    state.acting_consent.grant();
 }
 
-/// Whether Drive mode has been agreed to, so the Dock can offer it.
+/// Whether the user has agreed to acting modes, so the Dock can offer them.
 #[tauri::command]
-pub fn is_drive_consented(state: State<'_, AppState>) -> bool {
-    state.drive_consent.is_granted()
+pub fn is_acting_consented(state: State<'_, AppState>) -> bool {
+    state.acting_consent.is_granted()
+}
+
+/// The mode goals use right now.
+#[tauri::command]
+pub fn get_selected_mode(state: State<'_, AppState>) -> Mode {
+    *state
+        .selected_mode
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Chooses the mode goals use, and tells every window so the dashboard and the Dock agree.
+/// A mode that acts is refused until the user has agreed to it.
+#[tauri::command]
+pub fn select_mode(app: AppHandle, state: State<'_, AppState>, mode: Mode) -> Result<(), AppError> {
+    if mode.acts() && !state.acting_consent.is_granted() {
+        return Err(AppError::Message(
+            "Allow BlueDive to click and type in the dashboard first.".into(),
+        ));
+    }
+    *state
+        .selected_mode
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = mode;
+    if let Err(error) = app.emit(MODE_SELECTED_EVENT, mode) {
+        // The choice is saved either way; a window that missed the news reads it when it opens.
+        tracing::warn!(%error, "could not tell the windows about the new mode");
+    }
+    Ok(())
 }
 
 /// Starts a run. Any run already in progress is stopped first.
@@ -345,9 +402,9 @@ pub async fn start_run(
         )));
     }
 
-    if mode == Mode::Drive && !state.drive_consent.is_granted() {
+    if mode.acts() && !state.acting_consent.is_granted() {
         return Err(AppError::Message(
-            "Drive mode needs your agreement first. Turn it on in the dashboard.".into(),
+            "Doing things for real needs your agreement first. Turn it on in the dashboard.".into(),
         ));
     }
 
@@ -388,7 +445,7 @@ pub async fn start_run(
         }),
         launcher: Arc::clone(&state.launcher),
         window: Arc::new(SystemForegroundWindow),
-        preview: Arc::new(CompanionPreview::new(app)),
+        preview: Arc::new(CompanionPreview::new(app.clone())),
     })
     .with_takeover(takeover.clone());
     let cancel = CancellationToken::new();
@@ -404,8 +461,11 @@ pub async fn start_run(
         agent,
         goal,
         mode,
-        on_event,
-        overlay,
+        EventDestinations {
+            app: app.clone(),
+            on_event,
+            overlay,
+        },
         cancel.clone(),
         Arc::clone(&finished),
     ));
@@ -474,8 +534,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drive_consent_starts_off_and_stays_on_once_granted() {
-        let consent = DriveConsent::default();
+    fn acting_consent_starts_off_and_stays_on_once_granted() {
+        let consent = ActingConsent::default();
         assert!(!consent.is_granted());
         consent.grant();
         assert!(consent.is_granted());

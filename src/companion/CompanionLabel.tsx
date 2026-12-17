@@ -6,6 +6,8 @@ import type { Point } from "./flight";
 import { describeAction } from "./labelText";
 import { LABEL_GAP, LABEL_MAXIMUM_WIDTH, placeLabel } from "./labelPlacement";
 
+const FRAMING_COLOR = { wouldDo: "amber", instruction: "green", doing: "sky" } as const;
+
 interface CompanionLabelProps {
   action: CompanionAction;
   /** Where the label points to: the action's place, or where the cursor last was. */
@@ -29,16 +31,17 @@ export function CompanionLabel({ action, target, screen }: CompanionLabelProps) 
   return (
     <div className="companion-label" style={position}>
       <motion.div
-        key={`${action.kind}-${action.label}-${action.isSimulated}`}
+        key={`${action.kind}-${action.label}-${action.framing}`}
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ duration: 0.15 }}
       >
-        {/* Amber means "only a preview"; the sky blue of BlueDive means it is really happening. */}
+        {/* Amber means "only a preview", green means "you do this", and the sky blue of BlueDive
+            means it is really happening. */}
         <Badge
           size="3"
           variant="solid"
-          color={action.isSimulated ? "amber" : "sky"}
+          color={FRAMING_COLOR[action.framing]}
           highContrast
           radius="large"
           className="companion-label-text"

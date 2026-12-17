@@ -16,9 +16,9 @@
 use super::events::{Event, StopReason, emit};
 use super::limits::{
     CONFIRM_TIMEOUT, EARLY_DONE_CONFIDENCE, MAX_COMMANDS_PER_TURN, MODEL_TIMEOUT,
-    PLAN_CHANNEL_CAPACITY, PROGRESS_HOLD, REPLAN_MIN_SHARE,
+    PLAN_CHANNEL_CAPACITY, REPLAN_MIN_SHARE,
 };
-use super::preview::PreviewAction;
+use super::preview::{PreviewAction, PreviewFraming};
 use super::run::Agent;
 use crate::capture::Frame;
 use crate::commands::Command;
@@ -163,12 +163,8 @@ impl Agent {
             .then(|| self.judge.judge(&progress_request, cancel));
         let deadline = tokio::time::sleep(MODEL_TIMEOUT);
         tokio::pin!(deadline);
-        // Only polled while a step is held back; it is restarted every time one is.
-        let hold_timer = tokio::time::sleep(PROGRESS_HOLD);
-        tokio::pin!(hold_timer);
 
         let mut summary = TurnSummary::default();
-        let mut held: Option<PlanStep> = None;
         let mut outcome: Option<Result<(), ModelError>> = None;
 
         loop {
@@ -177,29 +173,20 @@ impl Agent {
                 biased;
                 () = cancel.cancelled() => return Err(StopReason::Stopped),
                 () = &mut deadline => return Err(model_timeout()),
+                // The check answers in four seconds or more, longer than any wait worth imposing
+                // on the first action, so it never holds an action back. If it says "done" while
+                // the turn is still going, the run ends then, and a late answer is dropped with
+                // the turn it belonged to.
                 verdict = await_progress(&mut judging), if judging.is_some() => {
                     judging = None;
                     if let Some(reason) = early_done_reason(verdict) {
                         return Err(StopReason::Done(reason));
                     }
-                    ready = held.take();
                 }
-                () = &mut hold_timer, if held.is_some() => {
-                    // The check is too slow to wait for: carry on as if it had said "not yet".
-                    judging = None;
-                    ready = held.take();
-                }
-                step = steps.recv(), if held.is_none() => {
+                step = steps.recv() => {
                     let Some(step) = step else { break };
                     summary.first_step.get_or_insert_with(|| started.elapsed());
-                    if judging.is_some() && step.commands.iter().any(Command::is_action) {
-                        // Hold the first action back for a moment: if the screen already shows
-                        // the goal, acting again could undo it.
-                        hold_timer.as_mut().reset(Instant::now() + PROGRESS_HOLD);
-                        held = Some(step);
-                    } else {
-                        ready = Some(step);
-                    }
+                    ready = Some(step);
                 }
                 result = &mut planning, if outcome.is_none() => {
                     summary.planning = started.elapsed();
@@ -279,7 +266,7 @@ impl Agent {
 
         // Nothing of ours has touched the screen yet, so any big change since the screenshot
         // was made by something else, and the coordinates the model chose may now be wrong.
-        if setup.mode == Mode::Drive
+        if setup.mode.acts()
             && setup.may_replan
             && !summary.acted
             && commands.iter().any(Command::targets_screen_position)
@@ -367,7 +354,7 @@ impl Agent {
                 return Outcome::Finish(StopReason::NeedsInput(question.clone()));
             }
             Command::Wait { ms } => {
-                if step.mode == Mode::Drive {
+                if step.mode.acts() {
                     tokio::select! {
                         biased;
                         () = step.cancel.cancelled() => return Outcome::Finish(StopReason::Stopped),
@@ -397,9 +384,20 @@ impl Agent {
         }
         let command_text = line.to_string();
 
+        // One step at a time: the step is shown first and only done once the user says so.
+        if step.mode == Mode::Step && matches!(verdict, Verdict::Allow | Verdict::Confirm { .. }) {
+            self.show_preview(command, step, PreviewFraming::WouldDo);
+            let answer = self
+                .pause_for_next_step(&command_text, Outcome::Skipped, step)
+                .await;
+            if let Outcome::Finish(reason) = answer {
+                return Outcome::Finish(reason);
+            }
+        }
+
         match verdict {
             Verdict::Simulate => {
-                self.show_preview(command, step, true);
+                self.show_preview(command, step, PreviewFraming::shown_in(step.mode));
                 let event = Event::Simulated {
                     command: command_text.clone(),
                 };
@@ -413,8 +411,8 @@ impl Agent {
                 };
                 announce(step, event, Outcome::Skipped).await
             }
-            Verdict::Confirm { reason } if step.mode != Mode::Drive => {
-                self.show_preview(command, step, true);
+            Verdict::Confirm { reason } if !step.mode.acts() => {
+                self.show_preview(command, step, PreviewFraming::shown_in(step.mode));
                 let event = Event::WouldAsk {
                     command: command_text.clone(),
                     reason,
@@ -457,35 +455,46 @@ impl Agent {
         outcome: Outcome,
         step: &StepContext<'_>,
     ) -> Outcome {
-        if step.mode != Mode::Guide || !matches!(outcome, Outcome::Skipped) {
+        if !step.mode.waits_for_next() || !matches!(outcome, Outcome::Skipped) {
             return outcome;
         }
-        let ask = Event::NeedsStep {
-            command: command_text.to_string(),
-        };
-        if !emit(step.events, step.cancel, ask).await {
-            return Outcome::Finish(StopReason::Stopped);
-        }
-        let pressed_next = tokio::select! {
-            biased;
-            () = step.cancel.cancelled() => false,
-            answer = tokio::time::timeout(
-                CONFIRM_TIMEOUT,
-                self.stepper.wait_for_next(command_text, step.cancel),
-            ) => answer.unwrap_or(false),
-        };
-        if pressed_next {
+        if self
+            .ask_to_continue(command_text, step.events, step.cancel)
+            .await
+        {
             Outcome::Skipped
         } else {
             Outcome::Finish(StopReason::Stopped)
         }
     }
 
+    /// Tells the user a step is waiting and returns true only if they press Next. Stop, no
+    /// answer in time, a cancelled run or a vanished interface all return false.
+    pub(super) async fn ask_to_continue(
+        &self,
+        command_text: &str,
+        events: &mpsc::Sender<Event>,
+        cancel: &CancellationToken,
+    ) -> bool {
+        let ask = Event::NeedsStep {
+            command: command_text.to_string(),
+        };
+        if !emit(events, cancel, ask).await {
+            return false;
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => false,
+            answer = tokio::time::timeout(
+                CONFIRM_TIMEOUT,
+                self.stepper.wait_for_next(command_text, cancel),
+            ) => answer.unwrap_or(false),
+        }
+    }
+
     /// Tells the user what is about to happen, from the same command that is about to run.
-    fn show_preview(&self, command: &Command, step: &StepContext<'_>, is_simulated: bool) {
-        if let Some(action) =
-            PreviewAction::from_command(command, &step.frame.metrics, is_simulated)
-        {
+    fn show_preview(&self, command: &Command, step: &StepContext<'_>, framing: PreviewFraming) {
+        if let Some(action) = PreviewAction::from_command(command, &step.frame.metrics, framing) {
             self.preview.show(&action);
         }
     }
@@ -497,7 +506,7 @@ impl Agent {
         command_text: String,
         step: &StepContext<'_>,
     ) -> Outcome {
-        self.show_preview(command, step, false);
+        self.show_preview(command, step, PreviewFraming::Doing);
         let result = tokio::select! {
             biased;
             () = step.cancel.cancelled() => return Outcome::Finish(StopReason::Stopped),

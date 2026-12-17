@@ -7,7 +7,7 @@ interface ConsentDialogProps {
 }
 
 /**
- * Drive mode lets BlueDive move the mouse and type for real, so the user must agree explicitly.
+ * The acting modes let BlueDive move the mouse and type for real, so the user must agree explicitly.
  * Consent lasts only for the current session of the app.
  */
 export function ConsentDialog({ onAccept, onCancel }: ConsentDialogProps) {
@@ -40,7 +40,7 @@ export function ConsentDialog({ onAccept, onCancel }: ConsentDialogProps) {
             </Button>
           </Dialog.Close>
           <Button disabled={!understood} onClick={onAccept}>
-            Enable drive mode
+            Allow BlueDive to act
           </Button>
         </Flex>
       </Dialog.Content>

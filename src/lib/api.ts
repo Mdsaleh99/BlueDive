@@ -5,10 +5,13 @@
  * `src-tauri/src/safety/mod.rs` (modes). If you change one side, change the other.
  * The interface never sees API keys: it can only save, check for, or delete them.
  */
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 
-/** How BlueDive is allowed to act. `dry-run` only shows what would happen. */
-export type Mode = "dry-run" | "drive" | "guide";
+/**
+ * How BlueDive is allowed to act. `dry-run` only shows what would happen, `guide` points at each
+ * step for the user to do, `step` does each step after the user presses Next, `drive` does it all.
+ */
+export type Mode = "dry-run" | "guide" | "step" | "drive";
 
 /** Why a run ended. */
 export type StopReason =
@@ -49,18 +52,29 @@ export type RunEvent =
       /** Time spent waiting for the screen to react and calm down after acting. */
       settleMs: number;
     }
+  | {
+      type: "summary";
+      /** The whole run, not counting how long the last action stays on screen. */
+      totalMs: number;
+      firstActionMs: number | null;
+      turns: number;
+      /** One per turn, plus one per progress check. Zero for a quick action. */
+      modelCalls: number;
+      usedModelForFirstAction: boolean;
+    }
   | { type: "finished"; reason: StopReason };
 
 /** Everything the interface can ask the core to do. Injectable so tests can fake it. */
 export interface Api {
-  startRun(goal: string, mode: Mode, onEvent: (event: RunEvent) => void): Promise<void>;
   stopRun(): Promise<void>;
   answerConfirm(approve: boolean): Promise<void>;
   saveKey(key: string): Promise<void>;
   hasKey(): Promise<boolean>;
   deleteKey(): Promise<void>;
-  /** Tells the core the user accepted the Drive mode warning. */
-  grantDriveConsent(): Promise<void>;
+  /** Tells the core the user accepted the warning about clicking and typing for real. */
+  grantActingConsent(): Promise<void>;
+  /** Whether the user already agreed to let BlueDive click and type this session. */
+  isActingConsented(): Promise<boolean>;
 }
 
 /** The only provider supported so far. */
@@ -68,15 +82,11 @@ const PROVIDER = "gemini";
 
 /** The real implementation, backed by Tauri commands. */
 export const tauriApi: Api = {
-  startRun(goal, mode, onEvent) {
-    const channel = new Channel<RunEvent>();
-    channel.onmessage = onEvent;
-    return invoke("start_run", { goal, mode, model: null, onEvent: channel });
-  },
   stopRun: () => invoke("stop_run"),
   answerConfirm: (approve) => invoke("answer_confirm", { approve }),
   saveKey: (key) => invoke("save_key", { provider: PROVIDER, key }),
   hasKey: () => invoke<boolean>("has_key", { provider: PROVIDER }),
   deleteKey: () => invoke("delete_key", { provider: PROVIDER }),
-  grantDriveConsent: () => invoke("grant_drive_consent"),
+  grantActingConsent: () => invoke("grant_acting_consent"),
+  isActingConsented: () => invoke<boolean>("is_acting_consented"),
 };

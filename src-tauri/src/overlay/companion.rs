@@ -6,9 +6,11 @@
 //! keyboard, never catches a click, and is hidden from screen capture, so the model never sees
 //! it and the user's clicks always reach the program underneath.
 
-use crate::agent::preview::{ActionPreview, PreviewAction, PreviewKind};
+use crate::agent::preview::{ActionPreview, PreviewAction, PreviewFraming, PreviewKind};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 
 /// The label that `tauri.conf.json` gives the companion window.
 pub const COMPANION_WINDOW_LABEL: &str = "companion";
@@ -16,6 +18,32 @@ pub const COMPANION_WINDOW_LABEL: &str = "companion";
 pub const COMPANION_ACTION_EVENT: &str = "companion-action";
 /// The event that says the run is over and everything should disappear.
 pub const COMPANION_FINISH_EVENT: &str = "companion-finish";
+
+/// Builds the companion window, hidden. Called from the app's setup, after the shared state is
+/// registered: windows declared in `tauri.conf.json` are created before setup runs, so a heavier
+/// start-up gave the dashboard time to ask for state that did not exist yet.
+pub fn create_companion_window(app: &AppHandle) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(
+        app,
+        COMPANION_WINDOW_LABEL,
+        WebviewUrl::App("companion.html".into()),
+    )
+    .title("BlueDive companion")
+    .visible(false)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .closable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .focusable(false)
+    .build()?;
+    Ok(())
+}
 
 /// What the companion page is told about an action. Mirrors `CompanionAction` in the interface.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -25,7 +53,7 @@ struct CompanionActionPayload {
     x: Option<i32>,
     y: Option<i32>,
     label: String,
-    is_simulated: bool,
+    framing: PreviewFraming,
 }
 
 impl CompanionActionPayload {
@@ -39,7 +67,7 @@ impl CompanionActionPayload {
             x: action.at.map(|point| to_css_pixels(point.x)),
             y: action.at.map(|point| to_css_pixels(point.y)),
             label: action.label.clone(),
-            is_simulated: action.is_simulated,
+            framing: action.framing,
         }
     }
 }
@@ -118,12 +146,12 @@ mod tests {
             kind: PreviewKind::DoubleClick,
             at: Some(PixelPoint { x: 10, y: 20 }),
             label: "Double-click".into(),
-            is_simulated: true,
+            framing: PreviewFraming::WouldDo,
         };
         let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.0)).unwrap();
         assert_eq!(json["kind"], "doubleClick");
         assert_eq!(json["x"], 10);
-        assert_eq!(json["isSimulated"], true);
+        assert_eq!(json["framing"], "wouldDo");
     }
 
     #[test]
@@ -132,7 +160,7 @@ mod tests {
             kind: PreviewKind::Click,
             at: Some(PixelPoint { x: 1500, y: 750 }),
             label: "Click".into(),
-            is_simulated: false,
+            framing: PreviewFraming::Doing,
         };
         let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.5)).unwrap();
         assert_eq!(json["x"], 1000);
@@ -145,7 +173,7 @@ mod tests {
             kind: PreviewKind::Press,
             at: None,
             label: "Press ctrl+t".into(),
-            is_simulated: false,
+            framing: PreviewFraming::Doing,
         };
         let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.0)).unwrap();
         assert!(json["x"].is_null() && json["y"].is_null());

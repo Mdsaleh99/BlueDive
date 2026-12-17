@@ -14,7 +14,7 @@ mod status;
 mod window;
 
 pub use clearance::DockClearingInput;
-pub use companion::CompanionPreview;
+pub use companion::{CompanionPreview, create_companion_window};
 pub use status::OverlayStatus;
 pub use window::OverlayWindow;
 

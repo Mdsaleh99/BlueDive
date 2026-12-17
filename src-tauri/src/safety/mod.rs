@@ -7,7 +7,7 @@
 //!    typing into a terminal, or typing into a window that handles passwords or permissions.
 //! 2. **Confirm**: any action inside such a sensitive window, close/quit/delete chords, typed
 //!    text with a line break, and clicks on controls whose name sounds irreversible.
-//! 3. **Mode**: outside drive mode an otherwise-allowed action is only *simulated*.
+//! 3. **Mode**: outside the acting modes an otherwise-allowed action is only *simulated*.
 //!
 //! Text that appears on screen can never approve an action. The gate only looks at the
 //! command and at trusted context supplied by the app.
@@ -17,7 +17,7 @@ mod rules;
 use crate::commands::Command;
 use serde::{Deserialize, Serialize};
 
-/// How BlueDive is allowed to act. Dry-run is the default.
+/// How BlueDive is allowed to act. Preview only (`DryRun`) is the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
@@ -26,8 +26,24 @@ pub enum Mode {
     DryRun,
     /// Perform approved actions.
     Drive,
-    /// Explain and point only; never act.
+    /// Point at each step and say what to do; never act. The user does the step, presses Next,
+    /// and BlueDive looks at the new screen and points at the following one.
     Guide,
+    /// Perform approved actions one at a time: each step is shown first and done only after the
+    /// user presses Next.
+    Step,
+}
+
+impl Mode {
+    /// Whether BlueDive really clicks and types in this mode.
+    pub fn acts(self) -> bool {
+        matches!(self, Self::Drive | Self::Step)
+    }
+
+    /// Whether the run stops after each step and waits for the user to press Next.
+    pub fn waits_for_next(self) -> bool {
+        matches!(self, Self::Guide | Self::Step)
+    }
 }
 
 /// Trusted facts about the moment of the action. Filled by the app (not by the model).
@@ -49,7 +65,7 @@ pub trait ForegroundWindow: Send + Sync {
 /// The gate's answer for one command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Safe to perform now (drive mode only).
+    /// Safe to perform now (the acting modes only).
     Allow,
     /// Would be allowed, but the mode is dry-run or guide, so it is only displayed.
     Simulate,
@@ -66,7 +82,7 @@ pub fn evaluate(cmd: &Command, mode: Mode, ctx: &Ctx) -> Verdict {
         return Verdict::Allow;
     }
     match (rule_verdict(cmd, ctx), mode) {
-        (Verdict::Allow, Mode::Drive) => Verdict::Allow,
+        (Verdict::Allow, Mode::Drive | Mode::Step) => Verdict::Allow,
         (Verdict::Allow, _) => Verdict::Simulate,
         (other, _) => other,
     }

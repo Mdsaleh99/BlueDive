@@ -48,6 +48,7 @@ hf-hub = "1.0.0"
 transcribe-rs = { version = "0.3.12", features = ["onnx", "whisper-cpp"] }
 audioadapter-buffers = "5.2.0"
 num_cpus = "1.17.0"
+fast_image_resize = "6.2.0"
 
 
 # Development builds are used to try the app on a real screen, so heavy dependency code

@@ -21,6 +21,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest silence between two chunks of the stream before we give up on it.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// How many characters of an error response body are kept in error messages.
+/// How long an unused secure connection is kept. reqwest's default is 90 s, so a goal typed after
+/// a short pause would pay for a new handshake; five minutes covers a normal working rhythm.
+const IDLE_CONNECTION_LIFETIME: Duration = Duration::from_secs(300);
+/// How often a quiet connection is poked so routers and Google do not drop it as idle.
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const ERROR_BODY_LIMIT: usize = 300;
 
 /// HTTP status Google answers with when a model is overloaded ("high demand").
@@ -94,6 +99,10 @@ impl GeminiConnection {
         let client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
+            .pool_idle_timeout(IDLE_CONNECTION_LIFETIME)
+            .tcp_keepalive(KEEP_ALIVE_INTERVAL)
+            .http2_keep_alive_interval(KEEP_ALIVE_INTERVAL)
+            .http2_keep_alive_while_idle(true)
             .build()
             .map_err(|error| ModelError::Network(error.to_string()))?;
         Ok(Self {

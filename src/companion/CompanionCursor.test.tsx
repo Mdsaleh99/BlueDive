@@ -19,7 +19,7 @@ const clickAt = (x: number, y: number): CompanionAction => ({
   x,
   y,
   label: "Click",
-  isSimulated: true,
+  framing: "wouldDo",
 });
 
 beforeEach(() => {
@@ -63,7 +63,7 @@ describe("CompanionCursor", () => {
   });
 
   it("an_action_without_a_place_leaves_the_cursor_where_it_is", () => {
-    const keyPress: CompanionAction = { kind: "press", x: null, y: null, label: "Press ctrl+t", isSimulated: true };
+    const keyPress: CompanionAction = { kind: "press", x: null, y: null, label: "Press ctrl+t", framing: "wouldDo" };
     render(<CompanionCursor action={keyPress} sequence={1} />);
     expect(animate).not.toHaveBeenCalled();
     expect(screen.getByTestId("companion-cursor")).toBeInTheDocument();

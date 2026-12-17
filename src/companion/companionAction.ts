@@ -22,6 +22,10 @@ export const COMPANION_ACTION_KINDS = [
 
 export type CompanionActionKind = (typeof COMPANION_ACTION_KINDS)[number];
 
+export const COMPANION_FRAMINGS = ["wouldDo", "instruction", "doing"] as const;
+
+export type CompanionFraming = (typeof COMPANION_FRAMINGS)[number];
+
 export interface CompanionAction {
   kind: CompanionActionKind;
   /** Pixels from the screen's top-left corner, or `null` for actions with no place on screen. */
@@ -29,8 +33,11 @@ export interface CompanionAction {
   y: number | null;
   /** A short phrase in plain words, such as "Click" or "Press ctrl+t". */
   label: string;
-  /** True when nothing will be touched (preview only, or one step at a time). */
-  isSimulated: boolean;
+  /**
+   * How the label is worded: something that "would" happen, something for the user to do, or
+   * something happening now.
+   */
+  framing: CompanionFraming;
 }
 
 /** The kinds that land on a spot with a mouse button, so they get a ripple. */
@@ -53,6 +60,7 @@ export function isCompanionAction(value: unknown): value is CompanionAction {
     isCoordinate(candidate.x) &&
     isCoordinate(candidate.y) &&
     typeof candidate.label === "string" &&
-    typeof candidate.isSimulated === "boolean"
+    typeof candidate.framing === "string" &&
+    (COMPANION_FRAMINGS as readonly string[]).includes(candidate.framing)
   );
 }

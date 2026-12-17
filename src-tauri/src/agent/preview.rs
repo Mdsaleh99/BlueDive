@@ -6,6 +6,7 @@
 
 use crate::commands::{Button, Command, Direction};
 use crate::geometry::ScreenMetrics;
+use crate::safety::Mode;
 use serde::Serialize;
 
 /// The longest piece of typed text a label shows. A secret that slipped past the safety gate is
@@ -36,17 +37,41 @@ pub enum PreviewKind {
     OpenApp,
 }
 
+/// How an action is worded: as something that would happen, something to do, or something
+/// happening now. The same label ("Click") reads differently in each, so the user can tell a
+/// preview from an instruction from the real thing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewFraming {
+    /// Nothing will be touched: "Would click".
+    WouldDo,
+    /// The user is asked to do it: "Click here".
+    Instruction,
+    /// BlueDive is doing it now: "Click".
+    Doing,
+}
+
+impl PreviewFraming {
+    /// The framing for a step shown in `mode` without being performed yet.
+    pub fn shown_in(mode: Mode) -> Self {
+        if mode == Mode::Guide {
+            Self::Instruction
+        } else {
+            Self::WouldDo
+        }
+    }
+}
+
 /// One action, described for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewAction {
     pub kind: PreviewKind,
     /// Where the cursor should go. `None` for actions that have no place on screen.
     pub at: Option<PixelPoint>,
-    /// A short phrase in plain words, such as "Click" or "Press ctrl+t". Whether it only *would*
-    /// happen is carried by `is_simulated`, so the wording can differ without changing the label.
+    /// A short phrase in plain words, such as "Click" or "Press ctrl+t". How it is worded for the
+    /// user is carried by `framing`, so the wording can differ without changing the label.
     pub label: String,
-    /// True when nothing will be touched (preview only, or one step at a time).
-    pub is_simulated: bool,
+    pub framing: PreviewFraming,
 }
 
 impl PreviewAction {
@@ -55,7 +80,7 @@ impl PreviewAction {
     pub fn from_command(
         command: &Command,
         metrics: &ScreenMetrics,
-        is_simulated: bool,
+        framing: PreviewFraming,
     ) -> Option<Self> {
         let place = |point| {
             let (x, y) = metrics.to_pixels(point);
@@ -98,17 +123,17 @@ impl PreviewAction {
             kind,
             at,
             label,
-            is_simulated,
+            framing,
         })
     }
 
     /// Describes opening a program directly (a quick action).
-    pub fn opening(program_name: &str, is_simulated: bool) -> Self {
+    pub fn opening(program_name: &str, framing: PreviewFraming) -> Self {
         Self {
             kind: PreviewKind::OpenApp,
             at: None,
             label: format!("Open {program_name}"),
-            is_simulated,
+            framing,
         }
     }
 }
@@ -163,18 +188,26 @@ mod tests {
 
     #[test]
     fn a_click_command_becomes_a_preview_at_its_pixel() {
-        let action =
-            PreviewAction::from_command(&click_at(500, 500), &full_hd_screen(), true).unwrap();
+        let action = PreviewAction::from_command(
+            &click_at(500, 500),
+            &full_hd_screen(),
+            PreviewFraming::WouldDo,
+        )
+        .unwrap();
         assert_eq!(action.kind, PreviewKind::Click);
         assert_eq!(action.at, Some(PixelPoint { x: 960, y: 540 }));
         assert_eq!(action.label, "Click");
-        assert!(action.is_simulated);
+        assert_eq!(action.framing, PreviewFraming::WouldDo);
     }
 
     #[test]
     fn a_grid_edge_click_stays_inside_the_screen() {
-        let action =
-            PreviewAction::from_command(&click_at(999, 999), &full_hd_screen(), false).unwrap();
+        let action = PreviewAction::from_command(
+            &click_at(999, 999),
+            &full_hd_screen(),
+            PreviewFraming::Doing,
+        )
+        .unwrap();
         let at = action.at.unwrap();
         assert!(
             (0..1920).contains(&at.x) && (0..1080).contains(&at.y),
@@ -188,8 +221,12 @@ mod tests {
             origin_x: 1920,
             ..full_hd_screen()
         };
-        let action =
-            PreviewAction::from_command(&click_at(0, 0), &right_hand_monitor, true).unwrap();
+        let action = PreviewAction::from_command(
+            &click_at(0, 0),
+            &right_hand_monitor,
+            PreviewFraming::WouldDo,
+        )
+        .unwrap();
         assert_eq!(action.at, Some(PixelPoint { x: 0, y: 0 }));
     }
 
@@ -200,7 +237,7 @@ mod tests {
                 text: "hello".into(),
             },
             &full_hd_screen(),
-            true,
+            PreviewFraming::WouldDo,
         )
         .unwrap();
         assert_eq!((typed.kind, typed.at), (PreviewKind::Type, None));
@@ -211,7 +248,7 @@ mod tests {
                 keys: vec!["ctrl".into(), "t".into()],
             },
             &full_hd_screen(),
-            true,
+            PreviewFraming::WouldDo,
         )
         .unwrap();
         assert_eq!((pressed.kind, pressed.at), (PreviewKind::Press, None));
@@ -224,7 +261,8 @@ mod tests {
             from: Point::new(100, 100).unwrap(),
             to: Point::new(900, 900).unwrap(),
         };
-        let action = PreviewAction::from_command(&drag, &full_hd_screen(), true).unwrap();
+        let action =
+            PreviewAction::from_command(&drag, &full_hd_screen(), PreviewFraming::WouldDo).unwrap();
         assert_eq!(action.kind, PreviewKind::Drag);
         assert_eq!(action.at, Some(PixelPoint { x: 192, y: 108 }));
     }
@@ -235,7 +273,7 @@ mod tests {
         let action = PreviewAction::from_command(
             &Command::Type { text: long_text },
             &full_hd_screen(),
-            true,
+            PreviewFraming::WouldDo,
         )
         .unwrap();
         assert!(action.label.contains(&"x".repeat(40)));
@@ -246,14 +284,21 @@ mod tests {
     #[test]
     fn commands_that_are_not_actions_have_no_preview() {
         let screen = full_hd_screen();
-        assert!(PreviewAction::from_command(&Command::Wait { ms: 10 }, &screen, true).is_none());
+        assert!(
+            PreviewAction::from_command(
+                &Command::Wait { ms: 10 },
+                &screen,
+                PreviewFraming::WouldDo
+            )
+            .is_none()
+        );
         assert!(
             PreviewAction::from_command(
                 &Command::Done {
                     summary: "x".into()
                 },
                 &screen,
-                true
+                PreviewFraming::WouldDo
             )
             .is_none()
         );
@@ -263,7 +308,7 @@ mod tests {
                     question: "x".into()
                 },
                 &screen,
-                true
+                PreviewFraming::WouldDo
             )
             .is_none()
         );
@@ -280,7 +325,7 @@ mod tests {
                     count,
                 },
                 &screen,
-                true,
+                PreviewFraming::WouldDo,
             )
             .unwrap()
             .kind
@@ -288,5 +333,21 @@ mod tests {
         assert_eq!(kind_of(Button::Left, 1), PreviewKind::Click);
         assert_eq!(kind_of(Button::Left, 2), PreviewKind::DoubleClick);
         assert_eq!(kind_of(Button::Right, 1), PreviewKind::RightClick);
+    }
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+
+    #[test]
+    fn only_show_me_how_words_a_step_as_an_instruction() {
+        assert_eq!(
+            PreviewFraming::shown_in(Mode::Guide),
+            PreviewFraming::Instruction
+        );
+        for mode in [Mode::DryRun, Mode::Step, Mode::Drive] {
+            assert_eq!(PreviewFraming::shown_in(mode), PreviewFraming::WouldDo);
+        }
     }
 }
