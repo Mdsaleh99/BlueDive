@@ -501,7 +501,6 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::limits::PROGRESS_HOLD;
     use crate::capture::Thumbnail;
     use crate::commands::{Button, Command, Point};
     use crate::models::PlanStep;
@@ -1312,12 +1311,12 @@ mod tests {
         .agent();
         let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert_eq!(reason, StopReason::Done("The goal is on screen.".into()));
-        // Turn 1 acted (there was nothing to check yet); turn 2 was held and never performed.
+        // Turn 1 acted (there was nothing to check yet); the verdict ended the run in turn 2.
         assert_eq!(input.performed().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_slow_progress_check_does_not_hold_the_action_for_long() {
+    async fn a_slow_progress_check_never_delays_the_first_action() {
         let (agent, _, input, _) = Rig::new(
             ScriptedPlanner::once(vec![
                 turn(vec![click()]),
@@ -1331,10 +1330,9 @@ mod tests {
         let started = Instant::now();
         let (reason, _) = run(&agent, "goal", Mode::Drive).await;
         assert!(matches!(reason, StopReason::Done(_)));
-        // The second click waited for the check, gave up after the hold, and went ahead.
         assert_eq!(input.performed().len(), 2);
-        assert!(started.elapsed() >= PROGRESS_HOLD);
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // Nothing waited for the check that never answers (time is paused, so any wait shows).
+        assert!(started.elapsed() < Duration::from_millis(100));
     }
 
     #[tokio::test]

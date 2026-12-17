@@ -16,7 +16,7 @@
 use super::events::{Event, StopReason, emit};
 use super::limits::{
     CONFIRM_TIMEOUT, EARLY_DONE_CONFIDENCE, MAX_COMMANDS_PER_TURN, MODEL_TIMEOUT,
-    PLAN_CHANNEL_CAPACITY, PROGRESS_HOLD, REPLAN_MIN_SHARE,
+    PLAN_CHANNEL_CAPACITY, REPLAN_MIN_SHARE,
 };
 use super::preview::PreviewAction;
 use super::run::Agent;
@@ -163,12 +163,8 @@ impl Agent {
             .then(|| self.judge.judge(&progress_request, cancel));
         let deadline = tokio::time::sleep(MODEL_TIMEOUT);
         tokio::pin!(deadline);
-        // Only polled while a step is held back; it is restarted every time one is.
-        let hold_timer = tokio::time::sleep(PROGRESS_HOLD);
-        tokio::pin!(hold_timer);
 
         let mut summary = TurnSummary::default();
-        let mut held: Option<PlanStep> = None;
         let mut outcome: Option<Result<(), ModelError>> = None;
 
         loop {
@@ -177,29 +173,20 @@ impl Agent {
                 biased;
                 () = cancel.cancelled() => return Err(StopReason::Stopped),
                 () = &mut deadline => return Err(model_timeout()),
+                // The check answers in four seconds or more, longer than any wait worth imposing
+                // on the first action, so it never holds an action back. If it says "done" while
+                // the turn is still going, the run ends then, and a late answer is dropped with
+                // the turn it belonged to.
                 verdict = await_progress(&mut judging), if judging.is_some() => {
                     judging = None;
                     if let Some(reason) = early_done_reason(verdict) {
                         return Err(StopReason::Done(reason));
                     }
-                    ready = held.take();
                 }
-                () = &mut hold_timer, if held.is_some() => {
-                    // The check is too slow to wait for: carry on as if it had said "not yet".
-                    judging = None;
-                    ready = held.take();
-                }
-                step = steps.recv(), if held.is_none() => {
+                step = steps.recv() => {
                     let Some(step) = step else { break };
                     summary.first_step.get_or_insert_with(|| started.elapsed());
-                    if judging.is_some() && step.commands.iter().any(Command::is_action) {
-                        // Hold the first action back for a moment: if the screen already shows
-                        // the goal, acting again could undo it.
-                        hold_timer.as_mut().reset(Instant::now() + PROGRESS_HOLD);
-                        held = Some(step);
-                    } else {
-                        ready = Some(step);
-                    }
+                    ready = Some(step);
                 }
                 result = &mut planning, if outcome.is_none() => {
                     summary.planning = started.elapsed();

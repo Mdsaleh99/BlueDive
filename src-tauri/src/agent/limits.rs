@@ -53,8 +53,5 @@ pub const STUCK_REPEATS: u32 = 3;
 
 // --- The progress check (see `turn.rs`) ---
 
-/// Longest time the first action of a turn is held back while the progress check is still
-/// thinking. A check that is slower than this is ignored for the turn.
-pub const PROGRESS_HOLD: Duration = Duration::from_millis(500);
 /// How sure the progress check must be before it ends the run on its own.
 pub const EARLY_DONE_CONFIDENCE: f32 = 0.8;
