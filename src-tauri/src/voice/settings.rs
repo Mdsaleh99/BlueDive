@@ -44,8 +44,6 @@ pub struct VoiceSettings {
     pub review_seconds: f32,
     /// The user has read and accepted that cloud speech sends audio to Google.
     pub has_accepted_cloud_consent: bool,
-    /// If the local engine fails, try the cloud engine. Needs the consent above.
-    pub cloud_backup_enabled: bool,
     /// Allow the cloud engine in hands-free mode, where it would hear everything said nearby.
     pub allow_cloud_in_hands_free: bool,
 }
@@ -60,7 +58,6 @@ impl Default for VoiceSettings {
             input_device_name: None,
             review_seconds: DEFAULT_REVIEW_SECONDS,
             has_accepted_cloud_consent: false,
-            cloud_backup_enabled: false,
             allow_cloud_in_hands_free: false,
         }
     }
@@ -114,7 +111,6 @@ mod tests {
         assert_eq!(settings.wake_word, "BlueDive");
         assert!(settings.local_model_id.is_none());
         assert!(!settings.has_accepted_cloud_consent);
-        assert!(!settings.cloud_backup_enabled);
         assert!(!settings.allow_cloud_in_hands_free);
     }
 

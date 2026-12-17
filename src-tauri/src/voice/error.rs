@@ -23,4 +23,12 @@ pub enum VoiceError {
     /// The user cancelled a model download.
     #[error("the download was cancelled")]
     DownloadCancelled,
+    /// Nothing is available to turn speech into words.
+    #[error("No speech model is installed. Open Settings > Voice and download one.")]
+    NoSpeechModel,
+    /// Cloud speech was chosen but is not allowed, and no local model is installed.
+    #[error(
+        "Cloud speech is off. Open Settings > Voice to download a model or to allow cloud speech."
+    )]
+    CloudSpeechNotAllowed,
 }

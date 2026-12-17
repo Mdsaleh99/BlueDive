@@ -14,6 +14,7 @@ use tokio::time::Instant;
 /// How long an unused model stays loaded.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+#[derive(Debug)]
 struct CachedEngine {
     model_id: String,
     engine: Arc<LocalSpeechEngine>,
@@ -21,7 +22,7 @@ struct CachedEngine {
 }
 
 /// Holds at most one loaded local model.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct EngineCache {
     idle_timeout: Duration,
     slot: Arc<Mutex<Option<CachedEngine>>>,

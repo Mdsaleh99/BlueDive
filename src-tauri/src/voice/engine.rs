@@ -39,6 +39,10 @@ pub enum SpeechError {
     EngineFailed,
     #[error("This model does not support that language. Pick Whisper or Gemini.")]
     LanguageNotSupported,
+    #[error(
+        "Cloud speech is not working and no speech model is installed. Check your Gemini key and connection, or download a model in Settings > Voice."
+    )]
+    CloudFailedWithoutLocalModel,
     #[error("No speech was found in the recording.")]
     NoSpeechFound,
     #[error("The cloud speech service failed: {0}.")]

@@ -6,8 +6,10 @@
 //! the key, so the model is ready by the time they finish talking.
 
 mod cache;
+mod lazy;
 
 pub use cache::EngineCache;
+pub use lazy::LazyLocalEngine;
 
 use super::models::{LanguageSupport, ModelFamily, VoiceModel};
 use super::{SpeechError, SpeechToText, Transcript, Utterance};

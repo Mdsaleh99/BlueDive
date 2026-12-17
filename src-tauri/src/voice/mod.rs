@@ -21,6 +21,7 @@
 //! | `microphone` | Opening the microphone and noticing when sound stops           |
 //! | `models`   | The downloadable speech models and where they are stored          |
 //! | `prepare`  | Sound conversion, phrase cutting and the input level              |
+//! | `router`   | Which engines run, in which order, with a privacy-first fallback  |
 //! | `settings` | What the user chose in Settings > Voice                           |
 
 mod audio;
@@ -31,13 +32,14 @@ mod local;
 mod microphone;
 mod models;
 mod prepare;
+mod router;
 mod settings;
 
 pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
 pub use cloud::GeminiSpeechEngine;
 pub use engine::{SpeechError, SpeechToText};
 pub use error::VoiceError;
-pub use local::{EngineCache, LocalSpeechEngine, ModelLoader, loader_for};
+pub use local::{EngineCache, LazyLocalEngine, LocalSpeechEngine, ModelLoader, loader_for};
 pub use microphone::{
     DeviceChoice, InputDeviceInfo, Microphone, MicrophoneError, MicrophoneStream, STALL_TIMEOUT,
     StallWatch, choose_device, describe_capture_error,
@@ -49,4 +51,5 @@ pub use models::{
 pub use prepare::{
     AudioResampler, EarshotDetector, SegmentationMode, SpeechSegmenter, VoiceDetector, input_level,
 };
+pub use router::{EngineRouter, Route, RoutePlan, SpeechUse, local_model_to_use, plan_routes};
 pub use settings::{SpeechEngineChoice, VoiceSettings, load_voice_settings, save_voice_settings};
