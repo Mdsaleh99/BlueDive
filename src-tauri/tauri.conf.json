@@ -32,23 +32,6 @@
         "skipTaskbar": true,
         "focus": false,
         "focusable": false
-      },
-      {
-        "label": "companion",
-        "title": "BlueDive companion",
-        "url": "companion.html",
-        "visible": false,
-        "transparent": true,
-        "decorations": false,
-        "shadow": false,
-        "resizable": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focus": false,
-        "focusable": false,
-        "maximizable": false,
-        "minimizable": false,
-        "closable": false
       }
     ],
     "security": {

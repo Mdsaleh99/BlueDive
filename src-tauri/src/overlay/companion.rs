@@ -8,7 +8,9 @@
 
 use crate::agent::preview::{ActionPreview, PreviewAction, PreviewKind};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 
 /// The label that `tauri.conf.json` gives the companion window.
 pub const COMPANION_WINDOW_LABEL: &str = "companion";
@@ -16,6 +18,32 @@ pub const COMPANION_WINDOW_LABEL: &str = "companion";
 pub const COMPANION_ACTION_EVENT: &str = "companion-action";
 /// The event that says the run is over and everything should disappear.
 pub const COMPANION_FINISH_EVENT: &str = "companion-finish";
+
+/// Builds the companion window, hidden. Called from the app's setup, after the shared state is
+/// registered: windows declared in `tauri.conf.json` are created before setup runs, so a heavier
+/// start-up gave the dashboard time to ask for state that did not exist yet.
+pub fn create_companion_window(app: &AppHandle) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(
+        app,
+        COMPANION_WINDOW_LABEL,
+        WebviewUrl::App("companion.html".into()),
+    )
+    .title("BlueDive companion")
+    .visible(false)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .closable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .focusable(false)
+    .build()?;
+    Ok(())
+}
 
 /// What the companion page is told about an action. Mirrors `CompanionAction` in the interface.
 #[derive(Debug, Clone, PartialEq, Serialize)]

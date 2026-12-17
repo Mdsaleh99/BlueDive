@@ -43,7 +43,7 @@ mod win;
 mod testing;
 
 use capture::DxgiCapture;
-use overlay::OverlayWindow;
+use overlay::{OverlayWindow, create_companion_window};
 use quick::WindowsLauncher;
 use secrets::KeyringStore;
 use session::AppState;
@@ -126,6 +126,8 @@ pub fn run() {
             }
             app.manage(state);
             app.manage(voice);
+            // After the state exists, so the pages that load meanwhile can already use it.
+            create_companion_window(app.handle())?;
 
             app.global_shortcut()
                 .on_shortcut(TOGGLE_SHORTCUT, |app, _shortcut, event| {

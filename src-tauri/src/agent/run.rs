@@ -439,7 +439,11 @@ impl Agent {
             let planning_began = started.elapsed();
             let turn = match self.run_turn(&setup, events, cancel).await {
                 Ok(turn) => turn,
-                Err(reason) => return reason,
+                Err(reason) => {
+                    // The model was still asked, so a failed or timed-out turn counts as a call.
+                    tally.note_turn(setup.check_progress, None);
+                    return reason;
+                }
             };
             tally.note_turn(
                 setup.check_progress,
