@@ -198,6 +198,9 @@ fn outcome_sink(app: AppHandle) -> super::OutcomeSink {
     Arc::new(move |outcome: VoiceOutcome| {
         let dock = OverlayWindow::new(app.clone());
         let result = match outcome {
+            // A goal heard while a run is going is dropped: it would reset the Dock mid-run and
+            // replace the run. To change course, say "stop" first.
+            VoiceOutcome::Goal(_) if app.state::<AppState>().is_run_active() => Ok(()),
             VoiceOutcome::Goal(text) => dock
                 .publish(&OverlayStatus::ready())
                 .and_then(|()| dock.publish_transcript(text)),

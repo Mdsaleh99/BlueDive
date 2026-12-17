@@ -99,6 +99,9 @@ pub struct AppState {
     /// One Gemini connection reused by every run, so the secure handshake is not repeated.
     connection: SharedConnection,
     drive_consent: DriveConsent,
+    /// Held while a run is being started, so two goals arriving together cannot both claim the
+    /// run slot (the loser would keep running with no way to stop it).
+    start_lock: tokio::sync::Mutex<()>,
     run: RunSlot,
     confirm: ConfirmSlot,
 }
@@ -117,6 +120,7 @@ impl AppState {
             voice,
             connection: SharedConnection::default(),
             drive_consent: DriveConsent::default(),
+            start_lock: tokio::sync::Mutex::new(()),
             run: Arc::default(),
             confirm: Arc::default(),
         }
@@ -330,6 +334,9 @@ pub async fn start_run(
     let planner = GeminiPlanner::new(Arc::clone(&connection), model);
     let judge = GeminiJudge::new(connection, PROGRESS_MODEL);
 
+    // From here until the new run is in the slot, no other start may begin. A second goal waits,
+    // then stops this run and replaces it, as intended.
+    let _starting = state.start_lock.lock().await;
     state.stop_and_wait().await;
 
     let takeover = Takeover::default();
