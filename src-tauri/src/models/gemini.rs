@@ -229,6 +229,29 @@ fn tools() -> Value {
     ])
 }
 
+/// Sends a request that offers no tools and returns the text of the answer.
+///
+/// The progress check and speech transcription both ask a question and want words back, so the
+/// event loop lives here once instead of being copied into each of them.
+pub async fn ask_for_text(
+    connection: &GeminiConnection,
+    body: &Value,
+    cancel: &CancellationToken,
+) -> Result<String, ModelError> {
+    let mut events = connection.open_events(body, cancel).await?;
+    let mut answer = TurnStream::default();
+    while let Some((name, data)) = events.next(cancel).await? {
+        // No tools were offered, so a completed call cannot happen; only text is collected.
+        answer.feed(&name, &data)?;
+    }
+    if !answer.is_complete() {
+        return Err(ModelError::BadResponse(
+            "the answer ended before it was complete".into(),
+        ));
+    }
+    Ok(answer.text().to_string())
+}
+
 /// Builds the JSON body for one streamed request. It never refers to an earlier request: the
 /// model learns what happened from the action list, the notes and the fresh screenshot.
 fn build_request(

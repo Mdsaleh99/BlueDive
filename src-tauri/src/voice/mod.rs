@@ -14,6 +14,7 @@
 //! | Module     | Responsibility                                                    |
 //! |------------|-------------------------------------------------------------------|
 //! | `audio`    | The audio and text types that move through the pipeline           |
+//! | `cloud`    | Speech-to-text in Google's cloud with the user's Gemini key       |
 //! | `engine`   | The interface every speech-to-text engine implements              |
 //! | `error`    | One error type for everything voice can fail at                   |
 //! | `microphone` | Opening the microphone and noticing when sound stops           |
@@ -21,6 +22,7 @@
 //! | `settings` | What the user chose in Settings > Voice                           |
 
 mod audio;
+mod cloud;
 mod engine;
 mod error;
 mod microphone;
@@ -28,6 +30,7 @@ mod prepare;
 mod settings;
 
 pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
+pub use cloud::GeminiSpeechEngine;
 pub use engine::{SpeechError, SpeechToText};
 pub use error::VoiceError;
 pub use microphone::{
