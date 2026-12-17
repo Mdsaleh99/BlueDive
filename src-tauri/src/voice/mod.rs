@@ -15,12 +15,17 @@
 //! |------------|-------------------------------------------------------------------|
 //! | `audio`    | The audio and text types that move through the pipeline           |
 //! | `error`    | One error type for everything voice can fail at                   |
+//! | `prepare`  | Sound conversion, phrase cutting and the input level              |
 //! | `settings` | What the user chose in Settings > Voice                           |
 
 mod audio;
 mod error;
+mod prepare;
 mod settings;
 
 pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
 pub use error::VoiceError;
+pub use prepare::{
+    AudioResampler, EarshotDetector, SegmentationMode, SpeechSegmenter, VoiceDetector, input_level,
+};
 pub use settings::{SpeechEngineChoice, VoiceSettings, load_voice_settings, save_voice_settings};

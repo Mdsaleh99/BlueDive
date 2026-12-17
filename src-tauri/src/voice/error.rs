@@ -8,4 +8,7 @@ pub enum VoiceError {
     /// The saved voice settings could not be read or written.
     #[error("could not use the saved voice settings: {0}")]
     Settings(String),
+    /// Sound could not be converted to the format speech engines need.
+    #[error("could not prepare the sound: {0}")]
+    Audio(String),
 }
