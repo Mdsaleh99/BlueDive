@@ -18,6 +18,7 @@ use super::limits::{
     CONFIRM_TIMEOUT, EARLY_DONE_CONFIDENCE, MAX_COMMANDS_PER_TURN, MODEL_TIMEOUT,
     PLAN_CHANNEL_CAPACITY, PROGRESS_HOLD, REPLAN_MIN_SHARE,
 };
+use super::preview::PreviewAction;
 use super::run::Agent;
 use crate::capture::Frame;
 use crate::commands::Command;
@@ -398,6 +399,7 @@ impl Agent {
 
         match verdict {
             Verdict::Simulate => {
+                self.show_preview(command, step, true);
                 let event = Event::Simulated {
                     command: command_text,
                 };
@@ -411,6 +413,7 @@ impl Agent {
                 announce(step, event, Outcome::Skipped).await
             }
             Verdict::Confirm { reason } if step.mode != Mode::Drive => {
+                self.show_preview(command, step, true);
                 let event = Event::WouldAsk {
                     command: command_text,
                     reason,
@@ -443,6 +446,15 @@ impl Agent {
         }
     }
 
+    /// Tells the user what is about to happen, from the same command that is about to run.
+    fn show_preview(&self, command: &Command, step: &StepContext<'_>, is_simulated: bool) {
+        if let Some(action) =
+            PreviewAction::from_command(command, &step.frame.metrics, is_simulated)
+        {
+            self.preview.show(&action);
+        }
+    }
+
     /// Performs an approved command, stopping promptly if the run is cancelled mid-action.
     async fn perform(
         &self,
@@ -450,6 +462,7 @@ impl Agent {
         command_text: String,
         step: &StepContext<'_>,
     ) -> Outcome {
+        self.show_preview(command, step, false);
         let result = tokio::select! {
             biased;
             () = step.cancel.cancelled() => return Outcome::Finish(StopReason::Stopped),

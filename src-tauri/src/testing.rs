@@ -4,6 +4,7 @@
 //! model, the user, Windows itself) so the agent loop can be tested quickly and safely.
 
 use crate::agent::Confirmer;
+use crate::agent::preview::{ActionPreview, PreviewAction};
 use crate::capture::{Capture, CaptureError, Frame, Thumbnail};
 use crate::commands::Command;
 use crate::geometry::ScreenMetrics;
@@ -371,6 +372,33 @@ impl FakeWindow {
 impl ForegroundWindow for FakeWindow {
     fn title(&self) -> Option<String> {
         self.title.clone()
+    }
+}
+
+/// A preview that remembers what it was shown, and whether the run finished.
+#[derive(Default)]
+pub struct RecordingPreview {
+    shown: Mutex<Vec<PreviewAction>>,
+    finished: AtomicUsize,
+}
+
+impl RecordingPreview {
+    pub fn shown(&self) -> Vec<PreviewAction> {
+        self.shown.lock().unwrap().clone()
+    }
+
+    pub fn finish_count(&self) -> usize {
+        self.finished.load(Ordering::SeqCst)
+    }
+}
+
+impl ActionPreview for RecordingPreview {
+    fn show(&self, action: &PreviewAction) {
+        self.shown.lock().unwrap().push(action.clone());
+    }
+
+    fn finish(&self) {
+        self.finished.fetch_add(1, Ordering::SeqCst);
     }
 }
 

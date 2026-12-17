@@ -12,11 +12,13 @@
 //! - `turn.rs`: one turn: streaming steps, the safety gate, the progress check.
 //! - `settle.rs`: waiting for the screen to react and calm down after acting.
 //! - `repeat_guard.rs`: refusing to repeat a command that already changed nothing.
+//! - `preview.rs`: describing each action so the user can watch it before and while it happens.
 //! - `takeover.rs`: remembering that the user grabbed the mouse or keyboard.
 //! - `events.rs`: the types the interface sees.
 
 mod events;
 pub mod limits;
+pub mod preview;
 mod repeat_guard;
 mod run;
 mod settle;
@@ -24,5 +26,6 @@ mod takeover;
 mod turn;
 
 pub use events::{Confirmer, Event, StopReason};
+pub use preview::NoPreview;
 pub use run::{Agent, AgentParts};
 pub use takeover::Takeover;
