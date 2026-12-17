@@ -17,4 +17,10 @@ pub enum VoiceError {
     /// A model file or folder could not be read, written or removed.
     #[error("could not use the speech model files: {0}")]
     Storage(String),
+    /// A model could not be downloaded.
+    #[error("could not download the speech model: {0}")]
+    Download(String),
+    /// The user cancelled a model download.
+    #[error("the download was cancelled")]
+    DownloadCancelled,
 }

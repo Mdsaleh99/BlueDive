@@ -40,7 +40,8 @@ pub use microphone::{
     StallWatch, choose_device, describe_capture_error,
 };
 pub use models::{
-    LanguageSupport, ModelFamily, ModelFile, ModelStore, VoiceModel, catalog, find_model,
+    DownloadProgress, FileFetcher, HuggingFaceFetcher, LanguageSupport, ModelFamily, ModelFile,
+    ModelStore, VoiceModel, catalog, download_model, find_model,
 };
 pub use prepare::{
     AudioResampler, EarshotDetector, SegmentationMode, SpeechSegmenter, VoiceDetector, input_level,

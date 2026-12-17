@@ -5,7 +5,9 @@
 //! ([`ModelStore`]).
 
 mod catalog;
+mod download;
 mod store;
 
 pub use catalog::{LanguageSupport, ModelFamily, ModelFile, VoiceModel, catalog, find_model};
+pub use download::{DownloadProgress, FileFetcher, HuggingFaceFetcher, download_model};
 pub use store::ModelStore;
