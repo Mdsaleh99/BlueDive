@@ -3,6 +3,9 @@ import { ArrowUp, LayoutDashboard } from "lucide-react";
 import { Form } from "radix-ui";
 import { motion } from "motion/react";
 import { type FormEvent, type KeyboardEvent, useState } from "react";
+import { CountdownLine } from "./ConfirmControls";
+import { HandsFreeButton } from "./HandsFreeButton";
+import type { TranscriptReview } from "./useTranscriptReview";
 
 interface PromptPillProps {
   /** Called with the trimmed goal when the user presses Enter or the send button. */
@@ -10,20 +13,50 @@ interface PromptPillProps {
   onOpenDashboard: () => void;
   /** Called when the user presses Esc to put the Dock away. */
   onDismiss: () => void;
+  /** Words the user spoke, waiting to be reviewed. While they wait, they fill the field. */
+  review: TranscriptReview;
+  isHandsFreeOn: boolean;
+  onStartHandsFree: () => void;
+  onStopHandsFree: () => void;
 }
 
-/** The pill shown while BlueDive is idle: a text field for a goal, and a dashboard button. */
-export function PromptPill({ onSubmitGoal, onOpenDashboard, onDismiss }: PromptPillProps) {
-  const [goal, setGoal] = useState("");
+/**
+ * The pill shown while BlueDive is idle: a text field for a goal, a microphone button for
+ * hands-free listening, and a dashboard button. Spoken words appear in the same field as typed
+ * ones, because speaking is only another way of typing.
+ */
+export function PromptPill({
+  onSubmitGoal,
+  onOpenDashboard,
+  onDismiss,
+  review,
+  isHandsFreeOn,
+  onStartHandsFree,
+  onStopHandsFree,
+}: PromptPillProps) {
+  const [typedGoal, setTypedGoal] = useState("");
+  const isReviewingSpokenGoal = review.pendingGoal !== null;
+  const shownGoal = review.pendingGoal ?? typedGoal;
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    const trimmedGoal = goal.trim();
-    if (trimmedGoal !== "") onSubmitGoal(trimmedGoal);
+    const trimmedGoal = shownGoal.trim();
+    if (trimmedGoal === "") return;
+    if (isReviewingSpokenGoal) {
+      review.accept();
+    } else {
+      onSubmitGoal(trimmedGoal);
+    }
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") onDismiss();
+    if (event.key !== "Escape") return;
+    // The first Esc stops the countdown and keeps the words; only then does Esc put the Dock away.
+    if (isReviewingSpokenGoal && review.remainingSeconds !== null) {
+      review.cancel();
+    } else {
+      onDismiss();
+    }
   }
 
   return (
@@ -39,8 +72,10 @@ export function PromptPill({ onSubmitGoal, onOpenDashboard, onDismiss }: PromptP
               size="2"
               aria-label="What should BlueDive do?"
               placeholder="What should BlueDive do?"
-              value={goal}
-              onChange={(event) => setGoal(event.target.value)}
+              value={shownGoal}
+              onChange={(event) =>
+                isReviewingSpokenGoal ? review.edit(event.target.value) : setTypedGoal(event.target.value)
+              }
               onKeyDown={handleKeyDown}
             >
               <TextField.Slot side="right">
@@ -52,7 +87,7 @@ export function PromptPill({ onSubmitGoal, onOpenDashboard, onDismiss }: PromptP
                     color="gray"
                     highContrast
                     aria-label="Start"
-                    disabled={goal.trim() === ""}
+                    disabled={shownGoal.trim() === ""}
                   >
                     <ArrowUp size={14} strokeWidth={2.4} aria-hidden="true" />
                   </IconButton>
@@ -62,6 +97,7 @@ export function PromptPill({ onSubmitGoal, onOpenDashboard, onDismiss }: PromptP
           </Form.Control>
         </Form.Field>
       </Form.Root>
+      <HandsFreeButton isOn={isHandsFreeOn} onStart={onStartHandsFree} onStop={onStopHandsFree} />
       <Tooltip content="Open dashboard">
         <IconButton
           className="control-button"
@@ -75,6 +111,9 @@ export function PromptPill({ onSubmitGoal, onOpenDashboard, onDismiss }: PromptP
           <LayoutDashboard size={15} aria-hidden="true" />
         </IconButton>
       </Tooltip>
+      {review.remainingSeconds !== null && review.totalSeconds !== null && (
+        <CountdownLine remainingSeconds={review.remainingSeconds} totalSeconds={review.totalSeconds} />
+      )}
     </motion.div>
   );
 }

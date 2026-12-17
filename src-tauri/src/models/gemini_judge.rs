@@ -5,7 +5,7 @@
 //! can only answer in words. The answer is advisory, so there are no retries: a failed check is
 //! simply a check that says nothing.
 
-use super::gemini::TurnStream;
+use super::gemini::ask_for_text;
 use super::gemini_connection::GeminiConnection;
 use super::{ModelError, ProgressJudge, ProgressRequest, ProgressVerdict};
 use crate::capture::MIME_TYPE;
@@ -52,19 +52,8 @@ impl ProgressJudge for GeminiJudge {
     ) -> Result<ProgressVerdict, ModelError> {
         let image = BASE64.encode(&request.frame.jpeg);
         let body = build_request(&self.model, request, &image);
-        let mut events = self.connection.open_events(&body, cancel).await?;
-
-        let mut answer = TurnStream::default();
-        while let Some((name, data)) = events.next(cancel).await? {
-            // No tools were offered, so a completed call cannot happen; only text is collected.
-            answer.feed(&name, &data)?;
-        }
-        if !answer.is_complete() {
-            return Err(ModelError::BadResponse(
-                "the progress check ended before it was complete".into(),
-            ));
-        }
-        ProgressVerdict::parse(answer.text())
+        let answer = ask_for_text(&self.connection, &body, cancel).await?;
+        ProgressVerdict::parse(&answer)
     }
 }
 

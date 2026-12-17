@@ -5,6 +5,8 @@ import { CommandBar } from "./components/CommandBar";
 import { ConfirmPrompt } from "./components/ConfirmPrompt";
 import { ConsentDialog } from "./components/ConsentDialog";
 import { Settings } from "./components/Settings";
+import { VoiceSettings } from "./features/voice/VoiceSettings";
+import { tauriVoiceApi } from "./features/voice/voiceApi";
 import { useRun } from "./hooks/useRun";
 import { type Mode, tauriApi } from "./lib/api";
 
@@ -49,6 +51,7 @@ export default function App() {
           )}
           <ActionLog entries={run.entries} />
           <Settings api={tauriApi} />
+          <VoiceSettings api={tauriVoiceApi} />
         </Flex>
 
         {askingConsent && (

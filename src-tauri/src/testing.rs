@@ -14,6 +14,7 @@ use crate::models::{
 use crate::quick::launcher::LaunchError;
 use crate::quick::{AppLauncher, KnownApp};
 use crate::safety::ForegroundWindow;
+use crate::voice::{SpeechError, SpeechToText, Transcript, Utterance};
 use async_trait::async_trait;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -402,5 +403,65 @@ impl AppLauncher for FakeLauncher {
         }
         self.launched.lock().unwrap().push(app);
         Ok(())
+    }
+}
+
+/// A speech engine that answers with fixed text, or fails, without any model or microphone.
+pub struct FakeSpeechEngine {
+    reply: Result<String, fn() -> SpeechError>,
+    prefers_whole_clip: bool,
+    calls: AtomicUsize,
+}
+
+impl FakeSpeechEngine {
+    /// Every phrase is "heard" as `text`.
+    pub fn replying(text: &str) -> Self {
+        Self {
+            reply: Ok(text.to_string()),
+            prefers_whole_clip: false,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    /// Every phrase fails with the error `make_error` builds.
+    pub fn failing(make_error: fn() -> SpeechError) -> Self {
+        Self {
+            reply: Err(make_error),
+            prefers_whole_clip: false,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    /// Makes the engine ask for one whole clip at the end, like the cloud engine does.
+    pub fn wanting_the_whole_clip(mut self) -> Self {
+        self.prefers_whole_clip = true;
+        self
+    }
+
+    /// How many phrases it was asked to transcribe.
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl SpeechToText for FakeSpeechEngine {
+    async fn transcribe_utterance(
+        &self,
+        _utterance: &Utterance,
+        cancel: &CancellationToken,
+    ) -> Result<Transcript, SpeechError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if cancel.is_cancelled() {
+            return Err(SpeechError::Cancelled);
+        }
+        match &self.reply {
+            Ok(text) => Ok(Transcript { text: text.clone() }),
+            Err(make_error) => Err(make_error()),
+        }
+    }
+
+    fn prefers_whole_clip(&self) -> bool {
+        self.prefers_whole_clip
     }
 }

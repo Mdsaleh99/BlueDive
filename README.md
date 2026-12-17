@@ -46,6 +46,7 @@ It is an independent project in the spirit of desktop agents such as OpenAI's Sk
 - **Notices when it repeats itself.** A command that already failed to change the screen is blocked, and the model is told why.
 - **Safe by default.** Dry-run mode first. Dangerous keys, secrets, terminals and permission windows are blocked or need your yes. See [Safety](#safety).
 - **You stay in charge.** Press `Esc` twice to stop everything. Touch the mouse or keyboard while BlueDive is driving and it hands control back.
+- **Speaks and listens.** Hold `Ctrl+Alt+V` to talk, or turn on hands-free and start with "BlueDive". Speech is recognised on your own computer by default. See [Voice](#voice).
 - **Bring your own key.** The key lives in the Windows Credential Manager, never in a file, a log, or the web view.
 - **Free and open source.** MIT licensed. No account, no backend, no telemetry.
 
@@ -91,6 +92,38 @@ flowchart LR
 5. Each action passes the safety gate. In dry-run mode (the default) it is only displayed.
 6. In drive mode, approved actions are performed. BlueDive then waits for the screen to react and settle, looks again, and repeats until the task is done, you stop it, or a built-in limit is reached.
 
+## Voice
+
+Speaking is only another way of typing: the words you say go through exactly the same path, and the same safety gate, as words you type.
+
+- **Hold to talk:** hold `Ctrl+Alt+V`, speak, let go.
+- **Hands-free:** double-click the microphone button in the Dock, then start your request with the wake word (default "BlueDive"), for example "BlueDive, open Notepad". Say "stop" to stop. It turns itself off after a minute of silence, or ten minutes in all.
+- **Review before Drive runs:** when BlueDive is allowed to click and type for real, what it heard stays on screen for a moment (1.5 seconds by default) so you can press `Esc` or edit it. Dry-run and guide runs start at once. Set it to 0 to start at once everywhere.
+- **Esc twice** also stops listening.
+
+### What leaves your computer
+
+| Speech engine | What is sent | To whom |
+| --- | --- | --- |
+| This computer (default) | Nothing | Nobody. The audio never leaves your PC. |
+| Gemini | The recording of what you said | Google, with your own Gemini key, only while you speak. |
+
+Gemini speech needs your one-time agreement in Settings > Voice. Hands-free with Gemini needs a second switch, because an open microphone would hear everything said nearby. BlueDive has no server and keeps no recordings.
+
+If the engine you chose cannot work, BlueDive tries the other one automatically when it is ready: a downloaded model, or Gemini with your key and your agreement. If neither is ready you get a plain message saying what to set up.
+
+### Speech models
+
+Models are downloaded once from Hugging Face when you ask for them in Settings > Voice, and then work offline. None is bundled with the app.
+
+| Model | Size | Languages | Licence |
+| --- | --- | --- | --- |
+| Whisper Base | about 60 MB | about 99 | MIT |
+| Whisper Small | about 190 MB | about 99 | MIT |
+| Parakeet v3 | about 667 MB | 25 European languages | CC-BY-4.0 |
+
+The Whisper models are converted by the [whisper.cpp](https://github.com/ggml-org/whisper.cpp) project from OpenAI's [Whisper](https://github.com/openai/whisper). Attribution for Parakeet: "parakeet-tdt-0.6b-v3" by NVIDIA, converted to ONNX by [istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx), licensed [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/); BlueDive runs it unchanged with int8 weights.
+
 ## Safety
 
 BlueDive treats the model as untrusted. A prompt is only a request, so the rules that matter are enforced in code by the safety gate:
@@ -106,6 +139,7 @@ BlueDive treats the model as untrusted. A prompt is only a request, so the rules
 ## Privacy
 
 - Screenshots go **only** to the model provider you configure, and **only** while a task is running.
+- Your voice stays on your computer unless you choose Gemini speech. See [Voice](#voice).
 - There is no BlueDive server. Nothing is sent to the project's authors.
 - Your API key stays in the Windows Credential Manager.
 
@@ -121,7 +155,7 @@ Prerequisites: [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22+, [pn
 ```bash
 pnpm install          # install JavaScript dependencies
 pnpm tauri dev        # run the app in development mode
-pnpm tauri build      # build the Windows installer
+pnpm package          # build the Windows installer (adds DirectML.dll, which speech recognition needs)
 ```
 
 Run the checks that CI runs:
@@ -143,6 +177,7 @@ src-tauri/src/        Rust core
   capture/            screen capture and thumbnails
   input/  win/        mouse, keyboard, and the Windows-only code
   models/             model adapters (Gemini) and the progress check
+  voice/              microphone, speech engines (Whisper, Parakeet, Gemini), hands-free session
   quick/              goals that need no model
   safety/             the safety gate and its rules
 public/               logos and the README diagram (also served by the app)
@@ -155,7 +190,7 @@ public/               logos and the README diagram (also served by the app)
 - [x] Core loop with Gemini: capture, input, safety gate, `Esc` twice to stop, dry-run
 - [x] Settle detector, progress check, quick actions, repeat guard, user takeover
 - [ ] On-screen companion: a cursor that shows where BlueDive is about to act, and a status pill with Stop
-- [ ] Voice input: hold to talk and hands-free, with a check that the speech is meant for BlueDive
+- [x] Voice input: hold to talk and hands-free, on your computer or with Gemini
 - [ ] More model adapters (see [Models](#models))
 - [ ] Per-app permissions, Windows UI Automation hints, background mode
 - [ ] Signed installer

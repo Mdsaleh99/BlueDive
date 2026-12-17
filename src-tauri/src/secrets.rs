@@ -65,6 +65,9 @@ impl SecretStore for KeyringStore {
 }
 
 #[cfg(test)]
+pub use memory::MemoryStore;
+
+#[cfg(test)]
 mod memory {
     use super::*;
     use secrecy::ExposeSecret;

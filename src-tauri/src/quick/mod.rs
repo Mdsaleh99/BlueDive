@@ -9,9 +9,11 @@
 
 mod apps;
 pub mod launcher;
+mod shortcuts;
 
 pub use apps::KnownApp;
 pub use launcher::{AppLauncher, WindowsLauncher};
+pub use shortcuts::{ForegroundKind, shortcut_for};
 
 /// What a quick goal asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,13 @@ const OPEN_VERBS: [&str; 4] = ["open", "launch", "start", "run"];
 const SUFFIXES: [&str; 5] = [" app", " application", " program", " for me", " please"];
 /// Filler words that may sit between the verb and the program name.
 const ARTICLES: [&str; 3] = ["the ", "up ", "a "];
+
+/// True if `goal` can be finished without the planning model: opening a known program, or one
+/// shortcut key. The window in front is not known here, so a browser is assumed; this is an
+/// estimate for the speed log, not a promise.
+pub fn can_finish_without_model(goal: &str) -> bool {
+    route(goal).is_some() || shortcut_for(goal, ForegroundKind::Browser).is_some()
+}
 
 /// Decides whether `goal` is a quick action.
 pub fn route(goal: &str) -> Option<QuickAction> {
@@ -93,6 +102,13 @@ mod tests {
     fn longer_goals_go_to_the_model() {
         assert_eq!(app("open notepad and type hello"), None);
         assert_eq!(app("open notepad, then save it"), None);
+    }
+
+    #[test]
+    fn the_speed_log_knows_which_goals_skip_the_model() {
+        assert!(can_finish_without_model("open notepad"));
+        assert!(can_finish_without_model("scroll down"));
+        assert!(!can_finish_without_model("write a poem"));
     }
 
     #[test]

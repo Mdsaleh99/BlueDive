@@ -31,6 +31,13 @@ body,
   filter: drop-shadow(0 4px 10px rgb(3 20 30 / 30%));
 }
 
+/* While listening, the whole mark grows a little with the voice. `--dock-voice-level` goes from 0
+   (silence) to 1 (loud) and stays 0 for people who asked for less motion. */
+.dock[data-listening="true"] .dock-logo {
+  transform: scale(calc(1 + var(--dock-voice-level, 0) * 0.16));
+  transition: transform 90ms linear;
+}
+
 .logo-slab {
   fill: var(--dock-color-accent);
 }

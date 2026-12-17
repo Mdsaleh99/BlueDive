@@ -4,11 +4,14 @@
  */
 import { Channel, invoke } from "@tauri-apps/api/core";
 
+/** How a run behaves: "dry-run" and "guide" touch nothing, "drive" really clicks and types. */
+export type RunMode = "dry-run" | "guide" | "drive";
+
 /**
  * The mode runs started from the Dock use. Drive mode needs the user's explicit consent, which
  * is asked for in the dashboard, so the Dock only ever starts safe dry runs for now.
  */
-const DOCK_RUN_MODE = "dry-run";
+export const DOCK_RUN_MODE: RunMode = "dry-run";
 
 /** Starts a run for `goal`. The core reports progress to the Dock through status updates. */
 export async function startRunFromDock(goal: string): Promise<void> {
@@ -36,4 +39,24 @@ export async function answerConfirmation(isApproved: boolean): Promise<void> {
 /** Hides the Dock's window once its farewell animation has finished. */
 export async function hideOverlayWindow(): Promise<void> {
   await invoke("hide_overlay");
+}
+
+/** Turns hands-free listening on. The core reports the change through the hands-free event. */
+export async function startHandsFree(): Promise<void> {
+  await invoke("start_hands_free");
+}
+
+/** Turns hands-free listening off. */
+export async function stopHandsFree(): Promise<void> {
+  await invoke("stop_hands_free");
+}
+
+/**
+ * How many seconds a spoken goal is shown before a Drive run starts, from Settings > Voice.
+ * It is read each time a goal is spoken, so a change in Settings applies at once.
+ */
+export async function readReviewSeconds(): Promise<number> {
+  const settings = await invoke<{ reviewSeconds?: unknown }>("get_voice_settings");
+  const seconds = settings.reviewSeconds;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
 }

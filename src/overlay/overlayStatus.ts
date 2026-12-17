@@ -50,3 +50,44 @@ export function isOverlayStatus(value: unknown): value is OverlayStatus {
     (typeof candidate.countdownSeconds === "number" && candidate.countdownSeconds >= 0);
   return hasKnownState && typeof candidate.detail === "string" && hasValidCountdown;
 }
+
+/** The event that carries the words the user just spoke. */
+export const OVERLAY_TRANSCRIPT_EVENT = "overlay-transcript";
+
+/** The event that carries how loud the user is speaking. */
+export const OVERLAY_LEVEL_EVENT = "overlay-level";
+
+/** The event that says hands-free listening was turned on or off. */
+export const OVERLAY_HANDS_FREE_EVENT = "overlay-hands-free";
+
+/** The payload of {@link OVERLAY_TRANSCRIPT_EVENT}. Mirrors `TranscriptPayload` in the core. */
+export interface TranscriptPayload {
+  text: string;
+}
+
+/** The payload of {@link OVERLAY_LEVEL_EVENT}. Mirrors `LevelPayload` in the core. */
+export interface LevelPayload {
+  /** From 0 (silence) to 1 (loud). */
+  level: number;
+}
+
+/** The payload of {@link OVERLAY_HANDS_FREE_EVENT}. Mirrors `HandsFreePayload` in the core. */
+export interface HandsFreePayload {
+  isOn: boolean;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
+export function isTranscriptPayload(value: unknown): value is TranscriptPayload {
+  return typeof asRecord(value)?.text === "string";
+}
+
+export function isLevelPayload(value: unknown): value is LevelPayload {
+  return typeof asRecord(value)?.level === "number";
+}
+
+export function isHandsFreePayload(value: unknown): value is HandsFreePayload {
+  return typeof asRecord(value)?.isOn === "boolean";
+}
