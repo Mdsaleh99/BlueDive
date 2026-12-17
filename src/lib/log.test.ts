@@ -35,6 +35,31 @@ describe("describeEvent", () => {
     );
   });
 
+  it("sums a whole run up in one line", () => {
+    expect(
+      describeEvent({
+        type: "summary",
+        totalMs: 12000,
+        firstActionMs: 4200,
+        turns: 2,
+        modelCalls: 3,
+        usedModelForFirstAction: true,
+      }),
+    ).toBe("Last run: total 12.0 s · first action 4.2 s (model) · 2 turns · 3 model calls");
+  });
+
+  it("says a quick action used no model", () => {
+    const line = describeEvent({
+      type: "summary",
+      totalMs: 320,
+      firstActionMs: 300,
+      turns: 0,
+      modelCalls: 0,
+      usedModelForFirstAction: false,
+    });
+    expect(line).toBe("Last run: total 320 ms · first action 300 ms (no model) · 0 turns · 0 model calls");
+  });
+
   it("says so when a turn produced no action", () => {
     const line = describeEvent({ type: "timing", step: 2, seeMs: 10, firstActionMs: null, planMs: 900, actMs: 0, settleMs: 0 });
     expect(line).toContain("no action");

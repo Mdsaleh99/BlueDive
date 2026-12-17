@@ -1,6 +1,7 @@
 //! What the agent tells the outside world: why a run ended, progress events for the interface,
 //! and the question it asks the user before risky actions.
 
+use super::run_summary::RunSummary;
 use async_trait::async_trait;
 use serde::Serialize;
 use std::time::Duration;
@@ -96,6 +97,8 @@ pub enum Event {
         /// Time spent waiting for the screen to react and calm down after acting.
         settle_ms: u64,
     },
+    /// How long the run took, in numbers only. Sent just before `Finished`.
+    Summary(RunSummary),
     Finished {
         reason: StopReason,
     },

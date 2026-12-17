@@ -11,6 +11,7 @@ use super::limits::{
 };
 use super::preview::{ActionPreview, PreviewAction};
 use super::repeat_guard::RepeatGuard;
+use super::run_summary::RunTally;
 use super::settle::{ScreenReaction, SettleTiming, wait_for_settle};
 use super::takeover::Takeover;
 use super::turn::{TurnSetup, TurnSummary};
@@ -177,7 +178,13 @@ impl Agent {
         events: &mpsc::Sender<Event>,
         cancel: &CancellationToken,
     ) -> StopReason {
-        let mut reason = self.run_goal(goal, mode, events, cancel).await;
+        let started = Instant::now();
+        let mut tally = RunTally::default();
+        let mut reason = self
+            .run_goal(goal, mode, events, cancel, started, &mut tally)
+            .await;
+        // Measured before the linger below, which is for the user's eyes, not part of the work.
+        let summary = tally.into_summary(started.elapsed());
         self.input.release_all();
         // A run that ended by itself leaves its last action up for a moment so it can be seen; a
         // stop (or the user grabbing the mouse) clears everything at once.
@@ -194,6 +201,8 @@ impl Agent {
             reason = StopReason::UserTookOver;
         }
         // Best effort, and bounded: a stalled interface must not keep the run alive.
+        let _ =
+            tokio::time::timeout(FINAL_EVENT_TIMEOUT, events.send(Event::Summary(summary))).await;
         let finished = Event::Finished {
             reason: reason.clone(),
         };
@@ -208,19 +217,24 @@ impl Agent {
         mode: Mode,
         events: &mpsc::Sender<Event>,
         cancel: &CancellationToken,
+        started: Instant,
+        tally: &mut RunTally,
     ) -> StopReason {
         if let Some(QuickAction::OpenApp(app)) = quick::route(goal)
             && let Some(reason) = self.open_app(app, mode, events, cancel).await
         {
+            tally.note_quick_action(started.elapsed());
             return reason;
         }
         let foreground = ForegroundKind::from_title(self.window.title().as_deref());
         if let Some(command) = quick::shortcut_for(goal, foreground)
             && let Some(reason) = self.press_shortcut(command, mode, events, cancel).await
         {
+            tally.note_quick_action(started.elapsed());
             return reason;
         }
-        self.run_turns(goal, mode, events, cancel).await
+        self.run_turns(goal, mode, events, cancel, started, tally)
+            .await
     }
 
     /// Shows a key press to the user. A key press has no place on screen, so no size is needed.
@@ -388,6 +402,8 @@ impl Agent {
         mode: Mode,
         events: &mpsc::Sender<Event>,
         cancel: &CancellationToken,
+        started: Instant,
+        tally: &mut RunTally,
     ) -> StopReason {
         let mut memory = RunMemory::default();
 
@@ -420,10 +436,15 @@ impl Agent {
                 may_replan: memory.consecutive_replans < MAX_CONSECUTIVE_REPLANS,
                 check_progress: mode == Mode::Drive && memory.worth_checking_progress(),
             };
+            let planning_began = started.elapsed();
             let turn = match self.run_turn(&setup, events, cancel).await {
                 Ok(turn) => turn,
                 Err(reason) => return reason,
             };
+            tally.note_turn(
+                setup.check_progress,
+                turn.first_step.map(|first| planning_began + first),
+            );
 
             // Settle: after acting, wait for the screen to react and calm down.
             let settling = Instant::now();
@@ -981,6 +1002,47 @@ mod tests {
         let (reason, _) = run(&agent, "open notepad", Mode::Drive).await;
         assert!(matches!(reason, StopReason::Done(_)));
         assert_eq!(planner.calls(), 1, "the model took over");
+    }
+
+    fn summary_of(events: &[Event]) -> crate::agent::run_summary::RunSummary {
+        events
+            .iter()
+            .find_map(|event| match event {
+                Event::Summary(summary) => Some(summary.clone()),
+                _ => None,
+            })
+            .expect("every run reports a summary")
+    }
+
+    #[tokio::test]
+    async fn a_quick_open_reports_no_model_calls_before_the_final_event() {
+        let rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        let (agent, ..) = rig.agent();
+        let (_, events) = run(&agent, "open notepad", Mode::Drive).await;
+        let summary = summary_of(&events);
+        assert_eq!(summary.model_calls, 0);
+        assert!(!summary.used_model_for_first_action);
+        assert!(summary.first_action_ms.is_some());
+        let positions: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event, Event::Summary(_) | Event::Finished { .. }))
+            .collect();
+        assert!(matches!(positions[0], Event::Summary(_)));
+        assert!(matches!(positions[1], Event::Finished { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_model_run_reports_its_turns_and_calls() {
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click(), done()])]),
+            FakeCapture::changing(),
+        );
+        let (agent, ..) = rig.agent();
+        let (_, events) = run(&agent, "click the button", Mode::Drive).await;
+        let summary = summary_of(&events);
+        assert_eq!(summary.turns, 1);
+        assert!(summary.model_calls >= 1);
+        assert!(summary.used_model_for_first_action);
     }
 
     #[tokio::test]

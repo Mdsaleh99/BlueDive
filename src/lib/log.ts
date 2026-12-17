@@ -32,6 +32,8 @@ export function describeEvent(event: RunEvent): string | null {
       return event.text;
     case "timing":
       return describeTiming(event);
+    case "summary":
+      return describeSummary(event);
     case "finished":
       return describeStop(event.reason);
   }
@@ -48,6 +50,16 @@ function describeTiming(event: Extract<RunEvent, { type: "timing" }>): string {
     `Time: see ${formatMs(event.seeMs)} · first action ${first} · ` +
     `model done ${formatMs(event.planMs)} · acting ${formatMs(event.actMs)} · ` +
     `settle ${formatMs(event.settleMs)}`
+  );
+}
+
+function describeSummary(event: Extract<RunEvent, { type: "summary" }>): string {
+  const first = event.firstActionMs === null ? "no action" : formatMs(event.firstActionMs);
+  const via = event.usedModelForFirstAction ? "model" : "no model";
+  return (
+    `Last run: total ${formatMs(event.totalMs)} · first action ${first} (${via}) · ` +
+    `${event.turns} ${event.turns === 1 ? "turn" : "turns"} · ` +
+    `${event.modelCalls} model ${event.modelCalls === 1 ? "call" : "calls"}`
   );
 }
 

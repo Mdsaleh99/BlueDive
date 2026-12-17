@@ -49,6 +49,16 @@ export type RunEvent =
       /** Time spent waiting for the screen to react and calm down after acting. */
       settleMs: number;
     }
+  | {
+      type: "summary";
+      /** The whole run, not counting how long the last action stays on screen. */
+      totalMs: number;
+      firstActionMs: number | null;
+      turns: number;
+      /** One per turn, plus one per progress check. Zero for a quick action. */
+      modelCalls: number;
+      usedModelForFirstAction: boolean;
+    }
   | { type: "finished"; reason: StopReason };
 
 /** Everything the interface can ask the core to do. Injectable so tests can fake it. */

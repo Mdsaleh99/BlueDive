@@ -122,7 +122,9 @@ impl OverlayStatus {
                 ..Self::new(OverlayState::NeedsNext, "Press Next to continue")
             }),
             Event::Finished { reason } => Some(Self::from_stop_reason(reason)),
-            Event::Denied { .. } | Event::Say { .. } | Event::Timing { .. } => None,
+            Event::Denied { .. } | Event::Say { .. } | Event::Timing { .. } | Event::Summary(_) => {
+                None
+            }
         }
     }
 
