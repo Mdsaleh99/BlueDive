@@ -54,3 +54,18 @@ body,
   border-radius: 50%;
   border: 3px solid #75d2f5;
 }
+
+.companion-label {
+  position: fixed;
+  pointer-events: none;
+}
+
+/* A long phrase is cut with an ellipsis instead of growing past the screen edge. */
+.companion-label-text {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgb(3 20 30 / 35%);
+}
