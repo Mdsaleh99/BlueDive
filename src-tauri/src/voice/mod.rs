@@ -18,6 +18,7 @@
 //! | `engine`   | The interface every speech-to-text engine implements              |
 //! | `error`    | One error type for everything voice can fail at                   |
 //! | `microphone` | Opening the microphone and noticing when sound stops           |
+//! | `models`   | The downloadable speech models and where they are stored          |
 //! | `prepare`  | Sound conversion, phrase cutting and the input level              |
 //! | `settings` | What the user chose in Settings > Voice                           |
 
@@ -26,6 +27,7 @@ mod cloud;
 mod engine;
 mod error;
 mod microphone;
+mod models;
 mod prepare;
 mod settings;
 
@@ -36,6 +38,9 @@ pub use error::VoiceError;
 pub use microphone::{
     DeviceChoice, InputDeviceInfo, Microphone, MicrophoneError, MicrophoneStream, STALL_TIMEOUT,
     StallWatch, choose_device, describe_capture_error,
+};
+pub use models::{
+    LanguageSupport, ModelFamily, ModelFile, ModelStore, VoiceModel, catalog, find_model,
 };
 pub use prepare::{
     AudioResampler, EarshotDetector, SegmentationMode, SpeechSegmenter, VoiceDetector, input_level,

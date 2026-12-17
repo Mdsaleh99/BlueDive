@@ -11,4 +11,10 @@ pub enum VoiceError {
     /// Sound could not be converted to the format speech engines need.
     #[error("could not prepare the sound: {0}")]
     Audio(String),
+    /// A model id that is not in the catalog.
+    #[error("there is no speech model called \"{0}\"")]
+    UnknownModel(String),
+    /// A model file or folder could not be read, written or removed.
+    #[error("could not use the speech model files: {0}")]
+    Storage(String),
 }

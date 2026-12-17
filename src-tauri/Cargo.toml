@@ -79,6 +79,7 @@ strip = true
 tokio = { version = "1.54.2", features = ["test-util", "macros", "rt-multi-thread", "time", "sync"] }
 proptest = "1.12.0"
 wiremock = "0.6.5"
+tempfile = "3.27.0"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"
