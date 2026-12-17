@@ -19,14 +19,14 @@ import type { OverlayState } from "./overlayStatus";
  */
 
 /** The logo's drawing area. The two paths below are drawn inside it. */
-const LOGO_VIEW_BOX = "0 0 322.213 237.788";
+export const LOGO_VIEW_BOX = "0 0 322.213 237.788";
 
 /** Outline of the sky-blue slab. */
 const SLAB_PATH =
   "M50.232 82.503 L236.152 4.312 C263.894 -7.355 286.384 5.469 286.384 32.955 L286.384 78.75 C286.384 106.237 263.894 137.977 236.152 149.645 L50.232 227.836 C22.49 239.503 0 226.679 0 199.192 L0 153.398 C0 125.911 22.49 94.17 50.232 82.503 Z";
 
 /** Outline of the dark cursor. */
-const CURSOR_PATH =
+export const CURSOR_PATH =
   "M179.592 114.709 C171.056 89.338 190.754 75.026 213.078 84.784 L299.091 121.865 C322.071 131.623 322.728 158.295 299.091 166.752 L274.14 175.859 C265.605 179.112 261.665 184.316 258.382 192.773 L247.877 218.144 C239.341 239.612 209.795 235.058 203.229 213.59 Z";
 
 /** The check mark that draws itself when a run is done. */

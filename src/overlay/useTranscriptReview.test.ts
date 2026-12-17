@@ -7,10 +7,10 @@ import {
   resetFakeCoreEvents,
   settleSubscriptions,
   unlistenSpy,
-} from "./testCoreEvents";
+} from "../lib/testCoreEvents";
 import { useTranscriptReview } from "./useTranscriptReview";
 
-vi.mock("@tauri-apps/api/event", () => import("./testCoreEvents").then((module) => module.fakeEventModule));
+vi.mock("@tauri-apps/api/event", () => import("../lib/testCoreEvents").then((module) => module.fakeEventModule));
 
 const submitGoal = vi.fn();
 

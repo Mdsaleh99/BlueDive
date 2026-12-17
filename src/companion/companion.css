@@ -9,3 +9,48 @@ body,
   overflow: hidden;
   background: transparent;
 }
+
+.companion-cursor,
+.companion-trail-dot,
+.companion-ripple {
+  position: fixed;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+.companion-cursor {
+  width: 36px;
+  filter: drop-shadow(0 3px 6px rgb(3 20 30 / 35%));
+}
+
+.companion-cursor svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* The same dark cursor with a white edge as the Dock's logo, so it reads on any background. */
+.companion-cursor-shape {
+  fill: #063b50;
+  stroke: #fff;
+  stroke-width: 11.28;
+  stroke-linejoin: round;
+}
+
+.companion-trail-dot {
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: #75d2f5;
+  opacity: 0.45;
+}
+
+.companion-ripple {
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  border-radius: 50%;
+  border: 3px solid #75d2f5;
+}

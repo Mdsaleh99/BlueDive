@@ -1,9 +1,9 @@
 /**
- * A stand-in for Tauri's event system, shared by the tests of the Dock's hooks.
+ * A stand-in for Tauri's event system, shared by the tests of every hook that follows the core's events.
  *
  * A test file mounts it with:
  *
- *     vi.mock("@tauri-apps/api/event", () => import("./testCoreEvents").then((m) => m.fakeEventModule));
+ *     vi.mock("@tauri-apps/api/event", () => import("../lib/testCoreEvents").then((m) => m.fakeEventModule));
  */
 import { act } from "@testing-library/react";
 import { vi } from "vitest";

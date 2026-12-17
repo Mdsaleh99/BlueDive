@@ -6,10 +6,10 @@ import {
   resetFakeCoreEvents,
   settleSubscriptions,
   unlistenSpy,
-} from "./testCoreEvents";
+} from "../lib/testCoreEvents";
 import { clampLevel, smoothLevel, useMicrophoneLevel } from "./useMicrophoneLevel";
 
-vi.mock("@tauri-apps/api/event", () => import("./testCoreEvents").then((module) => module.fakeEventModule));
+vi.mock("@tauri-apps/api/event", () => import("../lib/testCoreEvents").then((module) => module.fakeEventModule));
 
 beforeEach(() => resetFakeCoreEvents());
 afterEach(() => vi.useRealTimers());

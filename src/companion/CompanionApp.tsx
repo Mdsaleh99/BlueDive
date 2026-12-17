@@ -1,8 +1,17 @@
+import { MotionConfig } from "motion/react";
+import { CompanionCursor } from "./CompanionCursor";
+import { useCompanionActions } from "./useCompanionActions";
+
 /**
- * The page inside the companion window: an empty, see-through surface the size of the screen.
- * The window is created at startup so Windows never has to build it while a run is going; the
- * cursor, ripple and labels are drawn here as they are added.
+ * The page inside the companion window: a see-through surface the size of the screen where the
+ * cursor flies to each action. It reacts only to what the core sends and holds no choices of its own.
  */
 export function CompanionApp() {
-  return null;
+  const { action, sequence } = useCompanionActions();
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <CompanionCursor action={action} sequence={sequence} />
+    </MotionConfig>
+  );
 }
