@@ -17,6 +17,7 @@
 //! | `cloud`    | Speech-to-text in Google's cloud with the user's Gemini key       |
 //! | `engine`   | The interface every speech-to-text engine implements              |
 //! | `error`    | One error type for everything voice can fail at                   |
+//! | `local`    | Whisper and Parakeet running on this computer, kept warm in memory |
 //! | `microphone` | Opening the microphone and noticing when sound stops           |
 //! | `models`   | The downloadable speech models and where they are stored          |
 //! | `prepare`  | Sound conversion, phrase cutting and the input level              |
@@ -26,6 +27,7 @@ mod audio;
 mod cloud;
 mod engine;
 mod error;
+mod local;
 mod microphone;
 mod models;
 mod prepare;
@@ -35,6 +37,7 @@ pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
 pub use cloud::GeminiSpeechEngine;
 pub use engine::{SpeechError, SpeechToText};
 pub use error::VoiceError;
+pub use local::{EngineCache, LocalSpeechEngine, ModelLoader, loader_for};
 pub use microphone::{
     DeviceChoice, InputDeviceInfo, Microphone, MicrophoneError, MicrophoneStream, STALL_TIMEOUT,
     StallWatch, choose_device, describe_capture_error,

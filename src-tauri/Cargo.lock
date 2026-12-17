@@ -477,6 +477,7 @@ dependencies = [
  "hound",
  "image",
  "keyring",
+ "num_cpus",
  "proptest",
  "reqwest",
  "ringbuf",
