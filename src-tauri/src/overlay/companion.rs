@@ -28,12 +28,16 @@ struct CompanionActionPayload {
     is_simulated: bool,
 }
 
-impl From<&PreviewAction> for CompanionActionPayload {
-    fn from(action: &PreviewAction) -> Self {
+impl CompanionActionPayload {
+    /// The page draws in CSS pixels, which are physical pixels divided by the display's scale
+    /// (1.5 at 150%), while the agent works in physical pixels. Converting here keeps the cursor
+    /// on the spot that is really clicked on a scaled display.
+    fn new(action: &PreviewAction, scale_factor: f64) -> Self {
+        let to_css_pixels = |physical: i32| (f64::from(physical) / scale_factor).round() as i32;
         Self {
             kind: action.kind,
-            x: action.at.map(|point| point.x),
-            y: action.at.map(|point| point.y),
+            x: action.at.map(|point| to_css_pixels(point.x)),
+            y: action.at.map(|point| to_css_pixels(point.y)),
             label: action.label.clone(),
             is_simulated: action.is_simulated,
         }
@@ -61,7 +65,9 @@ impl CompanionPreview {
             tracing::warn!("the companion window is missing");
             return Ok(());
         };
+        let mut scale_factor = 1.0;
         if let Some(monitor) = window.primary_monitor()? {
+            scale_factor = monitor.scale_factor();
             window.set_position(PhysicalPosition::new(
                 monitor.position().x,
                 monitor.position().y,
@@ -73,7 +79,10 @@ impl CompanionPreview {
         window.set_ignore_cursor_events(true)?;
         window.set_content_protected(true)?;
         window.show()?;
-        window.emit(COMPANION_ACTION_EVENT, CompanionActionPayload::from(action))?;
+        window.emit(
+            COMPANION_ACTION_EVENT,
+            CompanionActionPayload::new(action, scale_factor),
+        )?;
         Ok(())
     }
 }
@@ -111,10 +120,23 @@ mod tests {
             label: "Double-click".into(),
             is_simulated: true,
         };
-        let json = serde_json::to_value(CompanionActionPayload::from(&action)).unwrap();
+        let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.0)).unwrap();
         assert_eq!(json["kind"], "doubleClick");
         assert_eq!(json["x"], 10);
         assert_eq!(json["isSimulated"], true);
+    }
+
+    #[test]
+    fn a_scaled_display_gets_css_pixels() {
+        let action = PreviewAction {
+            kind: PreviewKind::Click,
+            at: Some(PixelPoint { x: 1500, y: 750 }),
+            label: "Click".into(),
+            is_simulated: false,
+        };
+        let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.5)).unwrap();
+        assert_eq!(json["x"], 1000);
+        assert_eq!(json["y"], 500);
     }
 
     #[test]
@@ -125,7 +147,7 @@ mod tests {
             label: "Press ctrl+t".into(),
             is_simulated: false,
         };
-        let json = serde_json::to_value(CompanionActionPayload::from(&action)).unwrap();
+        let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.0)).unwrap();
         assert!(json["x"].is_null() && json["y"].is_null());
     }
 }
