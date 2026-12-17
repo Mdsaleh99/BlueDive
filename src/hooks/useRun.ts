@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { type Api, type Mode, type RunEvent, tauriApi } from "../lib/api";
+import { useCallback, useRef, useState } from "react";
+import { type Api, type RunEvent, tauriApi } from "../lib/api";
+import { useCoreEvent } from "../lib/useCoreEvent";
 import { LOG_CAPACITY, appendCapped } from "../lib/log";
+
+/** The event the core sends to the dashboard for every step of every run, whoever started it. */
+export const RUN_EVENT = "run-event";
 
 /** One line of the action log. The id is stable so React can track entries as old ones drop off. */
 export interface LogEntry {
@@ -14,58 +18,48 @@ export interface ConfirmRequest {
   reason: string;
 }
 
+/** Narrows an unknown event payload to something that at least names its kind. */
+function isRunEvent(value: unknown): value is RunEvent {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Record<string, unknown>).type === "string"
+  );
+}
+
 /**
- * Owns everything about the current run: its log, whether it is running, and any pending
- * confirmation. The log is capped, and a run still in progress is stopped when the component
- * unmounts, so nothing keeps running (or growing) in the background.
+ * Follows the current run for the dashboard: its log, whether it is going, and any pending
+ * confirmation. Runs are started from the Dock, so this only listens: the first event after a
+ * run ended starts a fresh log, and the log is capped so it can never grow without bound.
  */
-export function useRun(api: Api = tauriApi) {
+export function useRun(api: Pick<Api, "stopRun" | "answerConfirm"> = tauriApi) {
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [running, setRunning] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const nextId = useRef(0);
-  /** Identifies the current run, so events that arrive late from an older run are ignored. */
-  const currentRun = useRef(0);
   const runningRef = useRef(false);
-  const setRunningBoth = useCallback((value: boolean) => {
-    runningRef.current = value;
-    setRunning(value);
-  }, []);
 
-  const handleEvent = useCallback(
-    (event: RunEvent) => {
-      const entry = { id: nextId.current++, event };
-      setEntries((current) => appendCapped(current, entry, LOG_CAPACITY));
-      if (event.type === "needsConfirm") {
-        setConfirm({ command: event.command, reason: event.reason });
-      } else if (event.type === "finished") {
-        setConfirm(null);
-        setRunningBoth(false);
-      }
-    },
-    [setRunningBoth],
-  );
-
-  const start = useCallback(
-    async (goal: string, mode: Mode) => {
+  useCoreEvent(RUN_EVENT, isRunEvent, (event) => {
+    if (!runningRef.current) {
+      // The first event of a new run: forget the last one.
+      runningRef.current = true;
+      setRunning(true);
       setEntries([]);
       setError(null);
       setConfirm(null);
-      setRunningBoth(true);
-      const run = ++currentRun.current;
-      try {
-        await api.startRun(goal, mode, (event) => {
-          if (run === currentRun.current) handleEvent(event);
-        });
-      } catch (e) {
-        setError(String(e));
-        setRunningBoth(false);
-      }
-    },
-    [api, handleEvent, setRunningBoth],
-  );
+    }
+    const entry = { id: nextId.current++, event };
+    setEntries((current) => appendCapped(current, entry, LOG_CAPACITY));
+    if (event.type === "needsConfirm") {
+      setConfirm({ command: event.command, reason: event.reason });
+    } else if (event.type === "finished") {
+      runningRef.current = false;
+      setRunning(false);
+      setConfirm(null);
+    }
+  });
 
   /** Asks the core to stop the current run. A failure is shown to the user, never swallowed. */
   const stop = useCallback(async () => {
@@ -89,17 +83,5 @@ export function useRun(api: Api = tauriApi) {
     [api],
   );
 
-  // Stop a run that is still going when the interface goes away. The component is already gone,
-  // so there is no state left to update: a failure can only be logged.
-  useEffect(
-    () => () => {
-      if (!runningRef.current) return;
-      api.stopRun().catch((stopError: unknown) => {
-        console.error("Could not stop the run while closing the interface:", stopError);
-      });
-    },
-    [api],
-  );
-
-  return { entries, running, confirm, error, start, stop, answer };
+  return { entries, running, confirm, error, stop, answer };
 }

@@ -21,7 +21,7 @@ export interface VoiceSettingsValues {
   wakeWord: string;
   /** The microphone to use, or `null` for the Windows default. */
   inputDeviceName: string | null;
-  /** Seconds a spoken goal is shown before a Drive run starts. 0 starts it at once. */
+  /** Seconds a spoken goal is shown before a run that acts starts. 0 starts it at once. */
   reviewSeconds: number;
   /** The user has accepted that cloud speech sends their voice to Google. */
   hasAcceptedCloudConsent: boolean;

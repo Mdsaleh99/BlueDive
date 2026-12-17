@@ -7,7 +7,7 @@
 //!    typing into a terminal, or typing into a window that handles passwords or permissions.
 //! 2. **Confirm**: any action inside such a sensitive window, close/quit/delete chords, typed
 //!    text with a line break, and clicks on controls whose name sounds irreversible.
-//! 3. **Mode**: outside drive mode an otherwise-allowed action is only *simulated*.
+//! 3. **Mode**: outside the acting modes an otherwise-allowed action is only *simulated*.
 //!
 //! Text that appears on screen can never approve an action. The gate only looks at the
 //! command and at trusted context supplied by the app.
@@ -17,7 +17,7 @@ mod rules;
 use crate::commands::Command;
 use serde::{Deserialize, Serialize};
 
-/// How BlueDive is allowed to act. Dry-run is the default.
+/// How BlueDive is allowed to act. Preview only (`DryRun`) is the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
@@ -65,7 +65,7 @@ pub trait ForegroundWindow: Send + Sync {
 /// The gate's answer for one command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Safe to perform now (drive mode only).
+    /// Safe to perform now (the acting modes only).
     Allow,
     /// Would be allowed, but the mode is dry-run or guide, so it is only displayed.
     Simulate,

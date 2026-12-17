@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 pub enum StopReason {
     /// The goal was reached: the model said so, or the progress check saw it on screen.
     Done(String),
-    /// Dry-run or guide mode: one planning turn was shown and nothing was performed.
+    /// Preview only or Show me how: one planning turn was shown and nothing was performed.
     DryRunComplete,
     /// The user stopped the run (stop button or Esc twice).
     Stopped,
@@ -57,11 +57,11 @@ pub enum Event {
     Executed {
         command: String,
     },
-    /// Dry-run or guide mode: this is what would have happened.
+    /// Preview only or Show me how: this is what would have happened.
     Simulated {
         command: String,
     },
-    /// Dry-run or guide mode: this is what would have needed approval.
+    /// Preview only or Show me how: this is what would have needed approval.
     WouldAsk {
         command: String,
         reason: String,

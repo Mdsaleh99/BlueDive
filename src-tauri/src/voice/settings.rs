@@ -12,7 +12,7 @@ use tauri_plugin_store::StoreExt;
 const SETTINGS_FILE: &str = "voice-settings.json";
 /// The key inside that file.
 const SETTINGS_KEY: &str = "settings";
-/// How long a spoken goal is shown before a Drive run starts, unless the user changes it.
+/// How long a spoken goal is shown before a run that acts starts, unless the user changes it.
 const DEFAULT_REVIEW_SECONDS: f32 = 1.5;
 /// The word that wakes hands-free mode, unless the user changes it.
 const DEFAULT_WAKE_WORD: &str = "BlueDive";
@@ -40,7 +40,7 @@ pub struct VoiceSettings {
     pub wake_word: String,
     /// The microphone to use. `None` is the Windows default.
     pub input_device_name: Option<String>,
-    /// Seconds a spoken goal is shown before a Drive run starts. 0 starts it at once.
+    /// Seconds a spoken goal is shown before a run that acts starts. 0 starts it at once.
     pub review_seconds: f32,
     /// The user has read and accepted that cloud speech sends audio to Google.
     pub has_accepted_cloud_consent: bool,

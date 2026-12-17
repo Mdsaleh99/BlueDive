@@ -8,7 +8,7 @@ describe("ConsentDialog", () => {
   it("cannot be accepted until the checkbox is ticked", async () => {
     const onAccept = vi.fn();
     render(<ConsentDialog onAccept={onAccept} onCancel={() => {}} />);
-    const enable = screen.getByRole("button", { name: "Enable drive mode" });
+    const enable = screen.getByRole("button", { name: "Allow BlueDive to act" });
     expect(enable).toBeDisabled();
     await userEvent.click(screen.getByRole("checkbox"));
     await userEvent.click(enable);

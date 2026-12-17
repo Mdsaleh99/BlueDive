@@ -7,13 +7,13 @@ import { Settings } from "./Settings";
 
 function fakeApi(hasKey: boolean): Api {
   return {
-    startRun: vi.fn(),
     stopRun: vi.fn(),
     answerConfirm: vi.fn(),
     saveKey: vi.fn(async () => {}),
     hasKey: vi.fn(async () => hasKey),
     deleteKey: vi.fn(async () => {}),
-    grantDriveConsent: vi.fn(async () => {}),
+    grantActingConsent: vi.fn(async () => {}),
+    isActingConsented: vi.fn(async () => false),
   };
 }
 

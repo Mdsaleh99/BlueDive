@@ -96,7 +96,7 @@ flowchart LR
 
 A see-through window over your screen shows every action before and while it happens: a cursor flies to the spot, a ripple marks a click, and a small label says what it is ("Would click", "Type "hello"", "Press ctrl+t"). It never takes a click or a key, so your mouse and keyboard keep working underneath, and it is hidden from screenshots, so the model never sees it. With reduced motion turned on in Windows, the cursor jumps instead of flying.
 
-Pick a mode next to the goal field:
+Goals are typed or spoken in the Dock (`Ctrl+Alt+Space`); the dashboard shows the log. Choose the mode with the buttons in the dashboard, and the Dock uses it:
 
 - **Preview only** shows what BlueDive would do. It touches nothing.
 - **Show me how** points at each step and says what to do. You do it yourself, then press Next, and BlueDive looks at your new screen and points at the following step. It touches nothing.
@@ -115,7 +115,7 @@ Speaking is only another way of typing: the words you say go through exactly the
 - **Hands-free:** double-click the microphone button in the Dock, then start your request with the wake word (default "BlueDive"), for example "BlueDive, open Notepad". Say "stop" to stop. It turns itself off after a minute of silence, or ten minutes in all.
 - **Review before Drive runs:** when BlueDive is allowed to click and type for real, what it heard stays on screen for a moment (1.5 seconds by default) so you can press `Esc` or edit it. Preview only and Show me how runs start at once. Set it to 0 to start at once everywhere.
 - **Esc twice** also stops listening.
-- **Do it for me from the Dock:** the Dock starts Preview only runs. After you accept the warning in the dashboard, a button in the Dock switches to Do it for me, and spoken goals then get the review time first. The core checks your agreement for every Drive run.
+- **Choosing a mode:** runs start in Preview only. After you press "Allow" in the dashboard, its mode buttons also offer One step at a time and Do it for me, and spoken goals then get the review time first. The core checks your agreement for every run that acts.
 
 ### What leaves your computer
 

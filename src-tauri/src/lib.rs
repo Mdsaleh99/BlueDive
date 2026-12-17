@@ -160,8 +160,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             session::start_run,
             session::stop_run,
-            session::grant_drive_consent,
-            session::is_drive_consented,
+            session::grant_acting_consent,
+            session::is_acting_consented,
+            session::get_selected_mode,
+            session::select_mode,
             session::answer_confirm,
             session::answer_step,
             session::save_key,

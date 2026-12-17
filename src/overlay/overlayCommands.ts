@@ -3,9 +3,10 @@
  * decide how to tell the user (see `OverlayApp`).
  */
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { Mode } from "../lib/api";
 
-/** How a run behaves: "dry-run" and "guide" touch nothing, "drive" really clicks and types. */
-export type RunMode = "dry-run" | "guide" | "drive";
+/** How a run behaves: "dry-run" and "guide" touch nothing; "step" and "drive" really click and type. */
+export type RunMode = Mode;
 
 /** Starts a run for `goal` in `mode`. The core reports progress to the Dock through status updates. */
 export async function startRunFromDock(goal: string, mode: RunMode): Promise<void> {
@@ -51,7 +52,7 @@ export async function stopHandsFree(): Promise<void> {
 }
 
 /**
- * How many seconds a spoken goal is shown before a Drive run starts, from Settings > Voice.
+ * How many seconds a spoken goal is shown before a run that acts starts, from Settings > Voice.
  * It is read each time a goal is spoken, so a change in Settings applies at once.
  */
 export async function readReviewSeconds(): Promise<number> {
@@ -60,7 +61,3 @@ export async function readReviewSeconds(): Promise<number> {
   return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
 }
 
-/** Whether the user has agreed to Drive mode (asked for in the dashboard). */
-export async function isDriveConsented(): Promise<boolean> {
-  return invoke<boolean>("is_drive_consented");
-}
