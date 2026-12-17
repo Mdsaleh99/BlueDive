@@ -22,6 +22,7 @@
 //! | `models`   | The downloadable speech models and where they are stored          |
 //! | `prepare`  | Sound conversion, phrase cutting and the input level              |
 //! | `router`   | Which engines run, in which order, with a privacy-first fallback  |
+//! | `session`  | One voice session: phrases, early transcription, hands-free        |
 //! | `settings` | What the user chose in Settings > Voice                           |
 
 mod audio;
@@ -33,7 +34,9 @@ mod microphone;
 mod models;
 mod prepare;
 mod router;
+mod session;
 mod settings;
+mod wake_word;
 
 pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
 pub use cloud::GeminiSpeechEngine;
@@ -52,4 +55,10 @@ pub use prepare::{
     AudioResampler, EarshotDetector, SegmentationMode, SpeechSegmenter, VoiceDetector, input_level,
 };
 pub use router::{EngineRouter, Route, RoutePlan, SpeechUse, local_model_to_use, plan_routes};
+pub use session::{
+    AudioSource, DetectorFactory, LevelSink, OutcomeSink, ResourceProvider, SessionDependencies,
+    SessionResources, SourceOpener, VoiceController, VoiceOutcome, new_earshot_detector,
+    open_real_microphone,
+};
 pub use settings::{SpeechEngineChoice, VoiceSettings, load_voice_settings, save_voice_settings};
+pub use wake_word::{is_stop_phrase, strip_wake_word};
