@@ -34,7 +34,8 @@ export function useCoreEvent<Payload>(
           if (isPayload(event.payload)) {
             latestOnPayload.current(event.payload);
           } else {
-            console.error(`Ignored a malformed "${eventName}" event:`, event.payload);
+            // The payload is left out of the log on purpose: for the transcript event it would be the user's words.
+            console.error(`Ignored a malformed "${eventName}" event.`);
           }
         });
         if (isSubscribed) {
