@@ -1,0 +1,131 @@
+//! The companion window: a see-through, click-through window over the captured monitor where the
+//! cursor, ripples and labels for each action are drawn.
+//!
+//! The window is declared in `tauri.conf.json` (so Windows builds it at startup, not in the
+//! middle of a run) and stays hidden until the first action of a run. It never takes the
+//! keyboard, never catches a click, and is hidden from screen capture, so the model never sees
+//! it and the user's clicks always reach the program underneath.
+
+use crate::agent::preview::{ActionPreview, PreviewAction, PreviewKind};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
+
+/// The label that `tauri.conf.json` gives the companion window.
+pub const COMPANION_WINDOW_LABEL: &str = "companion";
+/// The event that carries one action to draw.
+pub const COMPANION_ACTION_EVENT: &str = "companion-action";
+/// The event that says the run is over and everything should disappear.
+pub const COMPANION_FINISH_EVENT: &str = "companion-finish";
+
+/// What the companion page is told about an action. Mirrors `CompanionAction` in the interface.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CompanionActionPayload {
+    kind: PreviewKind,
+    x: Option<i32>,
+    y: Option<i32>,
+    label: String,
+    is_simulated: bool,
+}
+
+impl From<&PreviewAction> for CompanionActionPayload {
+    fn from(action: &PreviewAction) -> Self {
+        Self {
+            kind: action.kind,
+            x: action.at.map(|point| point.x),
+            y: action.at.map(|point| point.y),
+            label: action.label.clone(),
+            is_simulated: action.is_simulated,
+        }
+    }
+}
+
+/// Draws previews in the companion window.
+pub struct CompanionPreview {
+    app: AppHandle,
+}
+
+impl CompanionPreview {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+
+    fn window(&self) -> Option<WebviewWindow> {
+        self.app.get_webview_window(COMPANION_WINDOW_LABEL)
+    }
+
+    /// Covers the captured monitor, switches on the protections, shows the window and sends the
+    /// action. Every step is best effort: a refused setting must not stop the run it decorates.
+    fn try_show(&self, action: &PreviewAction) -> tauri::Result<()> {
+        let Some(window) = self.window() else {
+            tracing::warn!("the companion window is missing");
+            return Ok(());
+        };
+        if let Some(monitor) = window.primary_monitor()? {
+            window.set_position(PhysicalPosition::new(
+                monitor.position().x,
+                monitor.position().y,
+            ))?;
+            // Exactly the size of the screen the model sees, so a pixel position from the agent
+            // is a pixel position in this window.
+            window.set_size(*monitor.size())?;
+        }
+        window.set_ignore_cursor_events(true)?;
+        window.set_content_protected(true)?;
+        window.show()?;
+        window.emit(COMPANION_ACTION_EVENT, CompanionActionPayload::from(action))?;
+        Ok(())
+    }
+}
+
+impl ActionPreview for CompanionPreview {
+    fn show(&self, action: &PreviewAction) {
+        if let Err(error) = self.try_show(action) {
+            tracing::warn!(%error, "could not show the action on screen");
+        }
+    }
+
+    fn finish(&self) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        if let Err(error) = window
+            .emit(COMPANION_FINISH_EVENT, ())
+            .and_then(|()| window.hide())
+        {
+            tracing::warn!(%error, "could not hide the companion");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::preview::PixelPoint;
+
+    #[test]
+    fn the_action_payload_uses_the_interface_spelling() {
+        let action = PreviewAction {
+            kind: PreviewKind::DoubleClick,
+            at: Some(PixelPoint { x: 10, y: 20 }),
+            label: "Double-click".into(),
+            is_simulated: true,
+        };
+        let json = serde_json::to_value(CompanionActionPayload::from(&action)).unwrap();
+        assert_eq!(json["kind"], "doubleClick");
+        assert_eq!(json["x"], 10);
+        assert_eq!(json["isSimulated"], true);
+    }
+
+    #[test]
+    fn an_action_without_a_place_has_no_coordinates() {
+        let action = PreviewAction {
+            kind: PreviewKind::Press,
+            at: None,
+            label: "Press ctrl+t".into(),
+            is_simulated: false,
+        };
+        let json = serde_json::to_value(CompanionActionPayload::from(&action)).unwrap();
+        assert!(json["x"].is_null() && json["y"].is_null());
+    }
+}

@@ -6,6 +6,7 @@
 
 use crate::commands::{Button, Command, Direction};
 use crate::geometry::ScreenMetrics;
+use serde::Serialize;
 
 /// The longest piece of typed text a label shows. A secret that slipped past the safety gate is
 /// then never displayed in full, and a long paragraph does not cover the screen.
@@ -21,7 +22,8 @@ pub struct PixelPoint {
 
 /// What kind of action this is, so the companion can draw the right thing (a ripple for clicks,
 /// no cursor movement for key presses).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum PreviewKind {
     Click,
     DoubleClick,
@@ -135,14 +137,6 @@ pub trait ActionPreview: Send + Sync {
     fn show(&self, action: &PreviewAction);
     /// The run is over, however it ended: the preview should disappear.
     fn finish(&self);
-}
-
-/// A preview that shows nothing, for runs that have no screen to draw on.
-pub struct NoPreview;
-
-impl ActionPreview for NoPreview {
-    fn show(&self, _action: &PreviewAction) {}
-    fn finish(&self) {}
 }
 
 #[cfg(test)]

@@ -4,13 +4,13 @@
 //! confirmation) and the Tauri commands the web view can call. It contains no agent logic: it
 //! only wires the interface to [`crate::agent`].
 
-use crate::agent::{Agent, AgentParts, Confirmer, Event, NoPreview, Takeover};
+use crate::agent::{Agent, AgentParts, Confirmer, Event, Takeover};
 use crate::capture::Capture;
 use crate::error::AppError;
 use crate::input::SendInputDriver;
 use crate::models::gemini::GeminiPlanner;
 use crate::models::{GeminiConnection, GeminiJudge, ModelError, SharedConnection};
-use crate::overlay::{DockClearingInput, OverlayStatus, OverlayWindow};
+use crate::overlay::{CompanionPreview, DockClearingInput, OverlayStatus, OverlayWindow};
 use crate::quick::AppLauncher;
 use crate::safety::Mode;
 use crate::secrets::SecretStore;
@@ -340,7 +340,7 @@ pub async fn start_run(
     state.stop_and_wait().await;
 
     let takeover = Takeover::default();
-    let overlay = OverlayWindow::new(app);
+    let overlay = OverlayWindow::new(app.clone());
     let agent = Agent::new(AgentParts {
         planner: Arc::new(planner),
         judge: Arc::new(judge),
@@ -355,8 +355,7 @@ pub async fn start_run(
         }),
         launcher: Arc::clone(&state.launcher),
         window: Arc::new(SystemForegroundWindow),
-        // The companion window arrives in the next task; until then nothing is drawn.
-        preview: Arc::new(NoPreview),
+        preview: Arc::new(CompanionPreview::new(app)),
     })
     .with_takeover(takeover.clone());
     let cancel = CancellationToken::new();
