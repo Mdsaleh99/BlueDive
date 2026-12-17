@@ -37,6 +37,6 @@ describe("CommandBar", () => {
 
   it("says_in_plain_words_what_the_chosen_mode_does", () => {
     render(<CommandBar running={false} mode="guide" onModeChange={noop} onRun={noop} onStop={noop} />);
-    expect(screen.getByText("Shows each step and waits for you to press Next. Touches nothing.")).toBeInTheDocument();
+    expect(screen.getByText("Points at each step and says what to do. You do it, then press Next. Touches nothing.")).toBeInTheDocument();
   });
 });

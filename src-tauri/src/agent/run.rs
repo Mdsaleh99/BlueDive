@@ -9,7 +9,7 @@ use super::events::{Confirmer, Event, Stepper, StopReason, emit, millis};
 use super::limits::{
     FINAL_EVENT_TIMEOUT, MAX_ACTION_HISTORY, MAX_CONSECUTIVE_REPLANS, MAX_STEPS, PREVIEW_LINGER,
 };
-use super::preview::{ActionPreview, PreviewAction};
+use super::preview::{ActionPreview, PreviewAction, PreviewFraming};
 use super::repeat_guard::RepeatGuard;
 use super::run_summary::RunTally;
 use super::settle::{ScreenReaction, SettleTiming, wait_for_settle};
@@ -220,32 +220,36 @@ impl Agent {
         started: Instant,
         tally: &mut RunTally,
     ) -> StopReason {
-        if let Some(QuickAction::OpenApp(app)) = quick::route(goal)
-            && let Some(reason) = self.open_app(app, mode, events, cancel).await
-        {
-            tally.note_quick_action(started.elapsed());
-            return reason;
-        }
-        let foreground = ForegroundKind::from_title(self.window.title().as_deref());
-        if let Some(command) = quick::shortcut_for(goal, foreground)
-            && let Some(reason) = self.press_shortcut(command, mode, events, cancel).await
-        {
-            tally.note_quick_action(started.elapsed());
-            return reason;
+        // "Show me how" teaches by pointing at each step on the real screen, so it never takes a
+        // shortcut that would skip straight to the answer.
+        if mode != Mode::Guide {
+            if let Some(QuickAction::OpenApp(app)) = quick::route(goal)
+                && let Some(reason) = self.open_app(app, mode, events, cancel).await
+            {
+                tally.note_quick_action(started.elapsed());
+                return reason;
+            }
+            let foreground = ForegroundKind::from_title(self.window.title().as_deref());
+            if let Some(command) = quick::shortcut_for(goal, foreground)
+                && let Some(reason) = self.press_shortcut(command, mode, events, cancel).await
+            {
+                tally.note_quick_action(started.elapsed());
+                return reason;
+            }
         }
         self.run_turns(goal, mode, events, cancel, started, tally)
             .await
     }
 
     /// Shows a key press to the user. A key press has no place on screen, so no size is needed.
-    fn show_key_press(&self, command: &Command, is_simulated: bool) {
+    fn show_key_press(&self, command: &Command, framing: PreviewFraming) {
         let no_screen = ScreenMetrics {
             origin_x: 0,
             origin_y: 0,
             width: 1,
             height: 1,
         };
-        if let Some(action) = PreviewAction::from_command(command, &no_screen, is_simulated) {
+        if let Some(action) = PreviewAction::from_command(command, &no_screen, framing) {
             self.preview.show(&action);
         }
     }
@@ -278,7 +282,7 @@ impl Agent {
         );
         let (event, reason) = match verdict {
             Verdict::Simulate => {
-                self.show_key_press(&command, true);
+                self.show_key_press(&command, PreviewFraming::shown_in(mode));
                 (
                     Event::Simulated {
                         command: command_text,
@@ -295,7 +299,13 @@ impl Agent {
             ),
             Verdict::Confirm { .. } => return None,
             Verdict::Allow => {
-                self.show_key_press(&command, false);
+                if mode == Mode::Step {
+                    self.show_key_press(&command, PreviewFraming::WouldDo);
+                    if !self.ask_to_continue(&command_text, events, cancel).await {
+                        return Some(StopReason::Stopped);
+                    }
+                }
+                self.show_key_press(&command, PreviewFraming::Doing);
                 // A key press does not depend on the size of the screen, so none is looked up.
                 let unused_screen = ScreenMetrics {
                     origin_x: 0,
@@ -342,11 +352,23 @@ impl Agent {
         if !emit(events, cancel, planned).await {
             return Some(StopReason::Stopped);
         }
-        self.preview.show(&PreviewAction::opening(
-            app.display_name(),
-            mode != Mode::Drive,
-        ));
-        if mode != Mode::Drive {
+        if mode == Mode::Step {
+            self.preview.show(&PreviewAction::opening(
+                app.display_name(),
+                PreviewFraming::WouldDo,
+            ));
+            if !self.ask_to_continue(&command, events, cancel).await {
+                return Some(StopReason::Stopped);
+            }
+        }
+        let framing = if mode.acts() {
+            PreviewFraming::Doing
+        } else {
+            PreviewFraming::shown_in(mode)
+        };
+        self.preview
+            .show(&PreviewAction::opening(app.display_name(), framing));
+        if !mode.acts() {
             let simulated = Event::Simulated { command };
             return Some(if emit(events, cancel, simulated).await {
                 StopReason::DryRunComplete
@@ -434,7 +456,7 @@ impl Agent {
                 notes: &memory.notes,
                 blocked_lines: &blocked_lines,
                 may_replan: memory.consecutive_replans < MAX_CONSECUTIVE_REPLANS,
-                check_progress: mode == Mode::Drive && memory.worth_checking_progress(),
+                check_progress: mode.acts() && memory.worth_checking_progress(),
             };
             let planning_began = started.elapsed();
             let turn = match self.run_turn(&setup, events, cancel).await {
@@ -480,6 +502,16 @@ impl Agent {
             }
 
             memory.notes = notes_about(&turn, reaction);
+            // Show me how performs nothing, so the model cannot learn what happened from the
+            // screen alone: it is told the user was pointed at these steps and moved on.
+            if mode == Mode::Guide && !turn.lines.is_empty() {
+                memory.notes.push(format!(
+                    "You pointed the user at these steps and they pressed Next, so they have \
+                     probably done them: {}. Look at the new screenshot and point at the next step.",
+                    turn.lines.join("; ")
+                ));
+            }
+            let showed_nothing = turn.lines.is_empty();
             memory.last_reaction = reaction;
             memory.consecutive_replans = if turn.replanned {
                 memory.consecutive_replans + 1
@@ -493,8 +525,9 @@ impl Agent {
             {
                 return StopReason::Stuck;
             }
-            // Outside drive mode nothing changes on screen, so further turns would only repeat.
-            if mode != Mode::Drive {
+            // A preview changes nothing on screen, so further turns would only repeat. Show me
+            // how goes on after each Next, as long as the model still has something to show.
+            if mode == Mode::DryRun || (mode == Mode::Guide && showed_nothing) {
                 return StopReason::DryRunComplete;
             }
         }
@@ -1058,8 +1091,85 @@ mod tests {
         .stepping_with(stepper.clone());
         let (agent, _, input, _) = rig.agent();
         let (reason, _) = run(&agent, "click twice", Mode::Guide).await;
-        assert_eq!(reason, StopReason::DryRunComplete);
+        // After the last Next the model is asked again, and the script has nothing more to show.
+        assert!(matches!(reason, StopReason::Done(_)));
         assert_eq!(stepper.times_asked(), 2);
+        assert!(input.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn show_me_how_looks_at_the_new_screen_after_next_and_says_what_it_showed() {
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click()]), turn(vec![done()])]),
+            FakeCapture::changing(),
+        );
+        let (agent, planner, input, _) = rig.agent();
+        let (reason, _) = run(&agent, "open the menu", Mode::Guide).await;
+        assert!(matches!(reason, StopReason::Done(_)));
+        assert_eq!(planner.calls(), 2);
+        assert!(input.performed().is_empty());
+        let notes = planner.notes_per_call();
+        assert!(notes[1].iter().any(|note| note.contains("pressed Next")));
+    }
+
+    #[tokio::test]
+    async fn show_me_how_never_takes_a_shortcut() {
+        let rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing());
+        let (agent, planner, input, launcher) = rig.agent();
+        run(&agent, "open notepad", Mode::Guide).await;
+        assert_eq!(planner.calls(), 1, "the model was asked, not skipped");
+        assert!(launcher.launched().is_empty());
+        assert!(input.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_step_at_a_time_acts_only_after_next() {
+        let stepper = Arc::new(FakeStepper::answering(true));
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click(), done()])]),
+            FakeCapture::changing(),
+        )
+        .stepping_with(stepper.clone());
+        let (agent, _, input, _) = rig.agent();
+        run(&agent, "click once", Mode::Step).await;
+        assert_eq!(stepper.times_asked(), 1);
+        assert_eq!(input.performed().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_step_at_a_time_does_nothing_when_the_user_presses_stop() {
+        let stepper = Arc::new(FakeStepper::answering(false));
+        let rig = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![click(), done()])]),
+            FakeCapture::changing(),
+        )
+        .stepping_with(stepper.clone());
+        let (agent, _, input, _) = rig.agent();
+        let (reason, _) = run(&agent, "click once", Mode::Step).await;
+        assert_eq!(reason, StopReason::Stopped);
+        assert!(input.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_quick_open_waits_for_next_in_one_step_at_a_time() {
+        let stepper = Arc::new(FakeStepper::answering(false));
+        let rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing())
+            .stepping_with(stepper.clone());
+        let (agent, _, _, launcher) = rig.agent();
+        let (reason, _) = run(&agent, "open notepad", Mode::Step).await;
+        assert_eq!(reason, StopReason::Stopped);
+        assert_eq!(stepper.times_asked(), 1);
+        assert!(launcher.launched().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_shortcut_waits_for_next_in_one_step_at_a_time() {
+        let stepper = Arc::new(FakeStepper::answering(false));
+        let rig = Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing())
+            .stepping_with(stepper.clone());
+        let (agent, _, input, _) = rig.agent();
+        run(&agent, "scroll down", Mode::Step).await;
+        assert_eq!(stepper.times_asked(), 1);
         assert!(input.performed().is_empty());
     }
 
@@ -1133,7 +1243,7 @@ mod tests {
         run(&agent, "click the button", Mode::DryRun).await;
         let shown = preview.shown();
         assert_eq!(shown.len(), 1);
-        assert!(shown[0].is_simulated);
+        assert_eq!(shown[0].framing, PreviewFraming::WouldDo);
         assert!(input.performed().is_empty());
     }
 
@@ -1148,7 +1258,7 @@ mod tests {
         run(&agent, "click the button", Mode::Drive).await;
         let shown = preview.shown();
         assert_eq!(shown.len(), 1);
-        assert!(!shown[0].is_simulated);
+        assert_eq!(shown[0].framing, PreviewFraming::Doing);
         assert_eq!(input.performed().len(), 1);
     }
 

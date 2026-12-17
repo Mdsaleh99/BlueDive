@@ -26,8 +26,24 @@ pub enum Mode {
     DryRun,
     /// Perform approved actions.
     Drive,
-    /// Explain and point only; never act.
+    /// Point at each step and say what to do; never act. The user does the step, presses Next,
+    /// and BlueDive looks at the new screen and points at the following one.
     Guide,
+    /// Perform approved actions one at a time: each step is shown first and done only after the
+    /// user presses Next.
+    Step,
+}
+
+impl Mode {
+    /// Whether BlueDive really clicks and types in this mode.
+    pub fn acts(self) -> bool {
+        matches!(self, Self::Drive | Self::Step)
+    }
+
+    /// Whether the run stops after each step and waits for the user to press Next.
+    pub fn waits_for_next(self) -> bool {
+        matches!(self, Self::Guide | Self::Step)
+    }
 }
 
 /// Trusted facts about the moment of the action. Filled by the app (not by the model).
@@ -66,7 +82,7 @@ pub fn evaluate(cmd: &Command, mode: Mode, ctx: &Ctx) -> Verdict {
         return Verdict::Allow;
     }
     match (rule_verdict(cmd, ctx), mode) {
-        (Verdict::Allow, Mode::Drive) => Verdict::Allow,
+        (Verdict::Allow, Mode::Drive | Mode::Step) => Verdict::Allow,
         (Verdict::Allow, _) => Verdict::Simulate,
         (other, _) => other,
     }

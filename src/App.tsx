@@ -17,23 +17,26 @@ export default function App() {
   const [driveConsented, setDriveConsented] = useState(false);
   const [askingConsent, setAskingConsent] = useState(false);
   const [consentProblem, setConsentProblem] = useState<string | null>(null);
+  /** The mode the user chose that needs the agreement, applied once they accept. */
+  const [modeAwaitingConsent, setModeAwaitingConsent] = useState<Mode>("drive");
 
-  /** Drive mode needs explicit consent once per session. */
+  /** The modes that really click and type need explicit consent once per session. */
   function chooseMode(next: Mode) {
-    if (next === "drive" && !driveConsented) {
+    if ((next === "drive" || next === "step") && !driveConsented) {
+      setModeAwaitingConsent(next);
       setAskingConsent(true);
     } else {
       setMode(next);
     }
   }
 
-  /** Records the agreement in the core, which checks it for every run, then switches to Drive. */
+  /** Records the agreement in the core, which checks it for every run, then switches mode. */
   async function acceptDriveConsent() {
     try {
       await tauriApi.grantDriveConsent();
       setConsentProblem(null);
       setDriveConsented(true);
-      setMode("drive");
+      setMode(modeAwaitingConsent);
     } catch (consentError) {
       console.error("Could not record the Drive mode agreement:", consentError);
       setConsentProblem("Could not turn on Drive mode. Please try again.");

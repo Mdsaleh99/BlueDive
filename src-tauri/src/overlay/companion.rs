@@ -6,7 +6,7 @@
 //! keyboard, never catches a click, and is hidden from screen capture, so the model never sees
 //! it and the user's clicks always reach the program underneath.
 
-use crate::agent::preview::{ActionPreview, PreviewAction, PreviewKind};
+use crate::agent::preview::{ActionPreview, PreviewAction, PreviewFraming, PreviewKind};
 use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -53,7 +53,7 @@ struct CompanionActionPayload {
     x: Option<i32>,
     y: Option<i32>,
     label: String,
-    is_simulated: bool,
+    framing: PreviewFraming,
 }
 
 impl CompanionActionPayload {
@@ -67,7 +67,7 @@ impl CompanionActionPayload {
             x: action.at.map(|point| to_css_pixels(point.x)),
             y: action.at.map(|point| to_css_pixels(point.y)),
             label: action.label.clone(),
-            is_simulated: action.is_simulated,
+            framing: action.framing,
         }
     }
 }
@@ -146,12 +146,12 @@ mod tests {
             kind: PreviewKind::DoubleClick,
             at: Some(PixelPoint { x: 10, y: 20 }),
             label: "Double-click".into(),
-            is_simulated: true,
+            framing: PreviewFraming::WouldDo,
         };
         let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.0)).unwrap();
         assert_eq!(json["kind"], "doubleClick");
         assert_eq!(json["x"], 10);
-        assert_eq!(json["isSimulated"], true);
+        assert_eq!(json["framing"], "wouldDo");
     }
 
     #[test]
@@ -160,7 +160,7 @@ mod tests {
             kind: PreviewKind::Click,
             at: Some(PixelPoint { x: 1500, y: 750 }),
             label: "Click".into(),
-            is_simulated: false,
+            framing: PreviewFraming::Doing,
         };
         let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.5)).unwrap();
         assert_eq!(json["x"], 1000);
@@ -173,7 +173,7 @@ mod tests {
             kind: PreviewKind::Press,
             at: None,
             label: "Press ctrl+t".into(),
-            is_simulated: false,
+            framing: PreviewFraming::Doing,
         };
         let json = serde_json::to_value(CompanionActionPayload::new(&action, 1.0)).unwrap();
         assert!(json["x"].is_null() && json["y"].is_null());

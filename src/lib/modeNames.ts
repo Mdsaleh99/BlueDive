@@ -17,8 +17,12 @@ export const MODE_PRESENTATION: Readonly<Record<Mode, ModePresentation>> = {
     explanation: "Shows what BlueDive would do. Touches nothing.",
   },
   guide: {
+    name: "Show me how",
+    explanation: "Points at each step and says what to do. You do it, then press Next. Touches nothing.",
+  },
+  step: {
     name: "One step at a time",
-    explanation: "Shows each step and waits for you to press Next. Touches nothing.",
+    explanation: "Shows each step and does it when you press Next. Asks your agreement first.",
   },
   drive: {
     name: "Do it for me",
@@ -27,4 +31,4 @@ export const MODE_PRESENTATION: Readonly<Record<Mode, ModePresentation>> = {
 };
 
 /** The modes in the order the selector shows them: the safest first. */
-export const MODES_IN_ORDER: readonly Mode[] = ["dry-run", "guide", "drive"];
+export const MODES_IN_ORDER: readonly Mode[] = ["dry-run", "guide", "step", "drive"];

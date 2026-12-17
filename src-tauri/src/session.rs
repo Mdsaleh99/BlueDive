@@ -347,9 +347,9 @@ pub async fn start_run(
         )));
     }
 
-    if mode == Mode::Drive && !state.drive_consent.is_granted() {
+    if mode.acts() && !state.drive_consent.is_granted() {
         return Err(AppError::Message(
-            "Drive mode needs your agreement first. Turn it on in the dashboard.".into(),
+            "Doing things for real needs your agreement first. Turn it on in the dashboard.".into(),
         ));
     }
 

@@ -7,8 +7,11 @@
  */
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-/** How BlueDive is allowed to act. `dry-run` only shows what would happen. */
-export type Mode = "dry-run" | "drive" | "guide";
+/**
+ * How BlueDive is allowed to act. `dry-run` only shows what would happen, `guide` points at each
+ * step for the user to do, `step` does each step after the user presses Next, `drive` does it all.
+ */
+export type Mode = "dry-run" | "guide" | "step" | "drive";
 
 /** Why a run ended. */
 export type StopReason =

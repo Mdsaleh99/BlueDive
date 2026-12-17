@@ -11,7 +11,7 @@ import { useCompanionActions } from "./useCompanionActions";
 
 vi.mock("@tauri-apps/api/event", () => import("../lib/testCoreEvents").then((module) => module.fakeEventModule));
 
-const clickAction = { kind: "click", x: 100, y: 200, label: "Click", isSimulated: true };
+const clickAction = { kind: "click", x: 100, y: 200, label: "Click", framing: "wouldDo" };
 
 beforeEach(() => {
   resetFakeCoreEvents();
@@ -44,7 +44,7 @@ describe("useCompanionActions", () => {
   it("ignores_a_malformed_action", async () => {
     const { result } = renderHook(() => useCompanionActions());
     await settleSubscriptions();
-    deliverCoreEvent(COMPANION_ACTION_EVENT, { kind: "teleport", x: 1, y: 2, label: "x", isSimulated: true });
+    deliverCoreEvent(COMPANION_ACTION_EVENT, { kind: "teleport", x: 1, y: 2, label: "x", framing: "wouldDo" });
     expect(result.current.action).toBeNull();
   });
 
