@@ -15,16 +15,22 @@
 //! |------------|-------------------------------------------------------------------|
 //! | `audio`    | The audio and text types that move through the pipeline           |
 //! | `error`    | One error type for everything voice can fail at                   |
+//! | `microphone` | Opening the microphone and noticing when sound stops           |
 //! | `prepare`  | Sound conversion, phrase cutting and the input level              |
 //! | `settings` | What the user chose in Settings > Voice                           |
 
 mod audio;
 mod error;
+mod microphone;
 mod prepare;
 mod settings;
 
 pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
 pub use error::VoiceError;
+pub use microphone::{
+    DeviceChoice, InputDeviceInfo, Microphone, MicrophoneError, MicrophoneStream, STALL_TIMEOUT,
+    StallWatch, choose_device, describe_capture_error,
+};
 pub use prepare::{
     AudioResampler, EarshotDetector, SegmentationMode, SpeechSegmenter, VoiceDetector, input_level,
 };
