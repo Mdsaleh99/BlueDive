@@ -14,18 +14,21 @@
 //! | Module     | Responsibility                                                    |
 //! |------------|-------------------------------------------------------------------|
 //! | `audio`    | The audio and text types that move through the pipeline           |
+//! | `engine`   | The interface every speech-to-text engine implements              |
 //! | `error`    | One error type for everything voice can fail at                   |
 //! | `microphone` | Opening the microphone and noticing when sound stops           |
 //! | `prepare`  | Sound conversion, phrase cutting and the input level              |
 //! | `settings` | What the user chose in Settings > Voice                           |
 
 mod audio;
+mod engine;
 mod error;
 mod microphone;
 mod prepare;
 mod settings;
 
 pub use audio::{SPEECH_SAMPLE_RATE, Transcript, Utterance};
+pub use engine::{SpeechError, SpeechToText};
 pub use error::VoiceError;
 pub use microphone::{
     DeviceChoice, InputDeviceInfo, Microphone, MicrophoneError, MicrophoneStream, STALL_TIMEOUT,
