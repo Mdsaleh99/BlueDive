@@ -10,7 +10,7 @@ export interface DockRunMode {
 }
 
 /**
- * Chooses between a dry run (nothing is touched) and Drive (BlueDive really clicks and types).
+ * Chooses between Preview only (nothing is touched) and Do it for me (BlueDive really clicks and types).
  *
  * The Dock never asks for the agreement itself: its window is small and cannot take the keyboard,
  * and the warning deserves a full dialog. It only offers Drive after the dashboard recorded the

@@ -4,7 +4,7 @@
 //! confirmation) and the Tauri commands the web view can call. It contains no agent logic: it
 //! only wires the interface to [`crate::agent`].
 
-use crate::agent::{Agent, AgentParts, Confirmer, Event, Takeover};
+use crate::agent::{Agent, AgentParts, Confirmer, Event, Stepper, Takeover};
 use crate::capture::Capture;
 use crate::error::AppError;
 use crate::input::SendInputDriver;
@@ -104,6 +104,7 @@ pub struct AppState {
     start_lock: tokio::sync::Mutex<()>,
     run: RunSlot,
     confirm: ConfirmSlot,
+    step: ConfirmSlot,
 }
 
 impl AppState {
@@ -123,6 +124,7 @@ impl AppState {
             start_lock: tokio::sync::Mutex::new(()),
             run: Arc::default(),
             confirm: Arc::default(),
+            step: Arc::default(),
         }
     }
 
@@ -226,6 +228,30 @@ fn cancel_current(run: &RunSlot) -> bool {
     }
 }
 
+/// Waits until the interface sends a yes or a no through `slot`. Cancelling counts as no, and
+/// the slot is always left empty afterwards.
+async fn wait_for_answer(slot: &ConfirmSlot, cancel: &CancellationToken) -> bool {
+    let (sender, receiver) = oneshot::channel();
+    // Replacing an older sender (there should never be one) makes its waiter see `false`.
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+    let answer = tokio::select! {
+        biased;
+        () = cancel.cancelled() => false,
+        answer = receiver => answer.unwrap_or(false),
+    };
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    answer
+}
+
+/// Hands the answer of a button press to whoever is waiting for it. Nobody waiting is fine:
+/// the agent may have timed out in the meantime.
+fn deliver_answer(slot: &ConfirmSlot, answer: bool) {
+    let sender = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(sender) = sender {
+        let _ = sender.send(answer);
+    }
+}
+
 /// Asks the user through the interface: the agent emits `needsConfirm`, then waits here until
 /// the interface calls [`answer_confirm`].
 struct ChannelConfirmer {
@@ -235,16 +261,20 @@ struct ChannelConfirmer {
 #[async_trait]
 impl Confirmer for ChannelConfirmer {
     async fn confirm(&self, _command: &str, _reason: &str, cancel: &CancellationToken) -> bool {
-        let (sender, receiver) = oneshot::channel();
-        // Replacing an older sender (there should never be one) makes its waiter see `false`.
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
-        let answer = tokio::select! {
-            biased;
-            () = cancel.cancelled() => false,
-            answer = receiver => answer.unwrap_or(false),
-        };
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        answer
+        wait_for_answer(&self.slot, cancel).await
+    }
+}
+
+/// Waits for Next in the one-step-at-a-time mode: the agent emits `needsStep`, then waits here
+/// until the interface calls [`answer_step`].
+struct ChannelStepper {
+    slot: ConfirmSlot,
+}
+
+#[async_trait]
+impl Stepper for ChannelStepper {
+    async fn wait_for_next(&self, _command: &str, cancel: &CancellationToken) -> bool {
+        wait_for_answer(&self.slot, cancel).await
     }
 }
 
@@ -353,6 +383,9 @@ pub async fn start_run(
         confirmer: Arc::new(ChannelConfirmer {
             slot: Arc::clone(&state.confirm),
         }),
+        stepper: Arc::new(ChannelStepper {
+            slot: Arc::clone(&state.step),
+        }),
         launcher: Arc::clone(&state.launcher),
         window: Arc::new(SystemForegroundWindow),
         preview: Arc::new(CompanionPreview::new(app)),
@@ -396,15 +429,13 @@ pub fn stop_run(state: State<'_, AppState>) {
 /// Delivers the user's yes or no to a pending confirmation.
 #[tauri::command]
 pub fn answer_confirm(state: State<'_, AppState>, approve: bool) {
-    let sender = state
-        .confirm
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(sender) = sender {
-        // The agent may have timed out in the meantime; then nobody is listening, which is fine.
-        let _ = sender.send(approve);
-    }
+    deliver_answer(&state.confirm, approve);
+}
+
+/// Delivers the user's Next (true) or Stop (false) to a run that is waiting between steps.
+#[tauri::command]
+pub fn answer_step(state: State<'_, AppState>, next: bool) {
+    deliver_answer(&state.step, next);
 }
 
 fn check_provider(provider: &str) -> Result<(), AppError> {
@@ -557,6 +588,28 @@ mod tests {
         };
         let (answer, ()) = tokio::join!(waiting, answering);
         assert!(answer);
+        assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_stepper_waits_for_next_and_stop_says_no() {
+        let slot = ConfirmSlot::default();
+        let stepper = ChannelStepper {
+            slot: Arc::clone(&slot),
+        };
+        let cancel = CancellationToken::new();
+        let waiting = stepper.wait_for_next("click 1 1", &cancel);
+        let pressing_stop = async {
+            loop {
+                if slot.lock().unwrap().is_some() {
+                    deliver_answer(&slot, false);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let (pressed_next, ()) = tokio::join!(waiting, pressing_stop);
+        assert!(!pressed_next);
         assert!(slot.lock().unwrap().is_none());
     }
 

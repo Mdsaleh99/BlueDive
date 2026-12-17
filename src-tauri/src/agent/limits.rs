@@ -14,6 +14,9 @@ pub const MAX_COMMANDS_PER_TURN: usize = 6;
 pub const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Longest wait for the user to answer a confirmation. No answer counts as "no".
 pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the last action stays on screen after a run ends by itself, so a preview that is
+/// over in a blink can still be seen. Stopping or taking over clears it at once.
+pub const PREVIEW_LINGER: Duration = Duration::from_millis(1_500);
 /// Longest wait when delivering the final "finished" event to the user interface.
 pub const FINAL_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Steps the planner may have finished but the agent has not yet picked up. Small on purpose:

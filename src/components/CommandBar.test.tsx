@@ -31,7 +31,12 @@ describe("CommandBar", () => {
   it("reports mode changes", async () => {
     const onModeChange = vi.fn();
     render(<CommandBar running={false} mode="dry-run" onModeChange={onModeChange} onRun={noop} onStop={noop} />);
-    await userEvent.click(screen.getByRole("radio", { name: "Drive (acts for real)" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Do it for me" }));
     expect(onModeChange).toHaveBeenCalledWith("drive");
+  });
+
+  it("says_in_plain_words_what_the_chosen_mode_does", () => {
+    render(<CommandBar running={false} mode="guide" onModeChange={noop} onRun={noop} onStop={noop} />);
+    expect(screen.getByText("Shows each step and waits for you to press Next. Touches nothing.")).toBeInTheDocument();
   });
 });

@@ -30,6 +30,11 @@ export async function answerConfirmation(isApproved: boolean): Promise<void> {
   await invoke("answer_confirm", { approve: isApproved });
 }
 
+/** Tells the core to show the next step (`true`) or to stop the run (`false`). */
+export async function answerStep(shouldContinue: boolean): Promise<void> {
+  await invoke("answer_step", { next: shouldContinue });
+}
+
 /** Hides the Dock's window once its farewell animation has finished. */
 export async function hideOverlayWindow(): Promise<void> {
   await invoke("hide_overlay");

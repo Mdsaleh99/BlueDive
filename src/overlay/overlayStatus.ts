@@ -15,6 +15,7 @@ export const OVERLAY_STATES = [
   "thinking",
   "working",
   "needsYou",
+  "needsNext",
   "paused",
   "error",
   "done",

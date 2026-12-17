@@ -32,6 +32,7 @@ export type RunEvent =
   | { type: "simulated"; command: string }
   | { type: "wouldAsk"; command: string; reason: string }
   | { type: "needsConfirm"; command: string; reason: string }
+  | { type: "needsStep"; command: string }
   | { type: "denied"; command: string; reason: string }
   | { type: "say"; text: string }
   | {

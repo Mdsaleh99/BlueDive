@@ -141,8 +141,8 @@ export function PromptPill({
 
 /** Says what the Drive button does right now, in words. */
 function driveTooltip(runMode: DockRunMode): string {
-  if (!runMode.isDriveAvailable) return "Drive mode is off. Turn it on in the dashboard first.";
+  if (!runMode.isDriveAvailable) return "Do it for me is off. Turn it on in the dashboard first.";
   return runMode.mode === "drive"
-    ? "Drive mode: BlueDive will click and type. Click to go back to dry run."
-    : "Dry run: nothing is touched. Click for Drive mode.";
+    ? "Do it for me: BlueDive will click and type. Click to go back to Preview only."
+    : "Preview only: nothing is touched. Click for Do it for me.";
 }

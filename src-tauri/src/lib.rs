@@ -161,6 +161,7 @@ pub fn run() {
             session::grant_drive_consent,
             session::is_drive_consented,
             session::answer_confirm,
+            session::answer_step,
             session::save_key,
             session::has_key,
             session::delete_key,

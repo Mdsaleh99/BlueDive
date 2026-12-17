@@ -70,6 +70,10 @@ pub enum Event {
         command: String,
         reason: String,
     },
+    /// One step at a time: this step was shown, and the run waits for the user to press Next.
+    NeedsStep {
+        command: String,
+    },
     /// Refused by the safety gate.
     Denied {
         command: String,
@@ -103,6 +107,15 @@ pub trait Confirmer: Send + Sync {
     /// Returns true only if the user explicitly approves. Must return promptly (with `false`)
     /// when `cancel` fires.
     async fn confirm(&self, command: &str, reason: &str, cancel: &CancellationToken) -> bool;
+}
+
+/// Waits for the user to move a one-step-at-a-time run on. The real implementation listens for
+/// the Next button.
+#[async_trait]
+pub trait Stepper: Send + Sync {
+    /// Returns true only if the user pressed Next. Must return promptly (with `false`) when
+    /// `cancel` fires.
+    async fn wait_for_next(&self, command: &str, cancel: &CancellationToken) -> bool;
 }
 
 /// Delivers an event. Returns false if the run was cancelled or the receiver is gone, in which

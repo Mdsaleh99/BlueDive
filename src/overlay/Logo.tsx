@@ -10,7 +10,7 @@ import type { OverlayState } from "./overlayStatus";
  *
  * - ready, listening, thinking: the cursor breathes (thinking also sweeps a shimmer over the slab)
  * - working: the cursor "dives" along a short arc, leaving a fading trail
- * - needsYou: the cursor holds still, waiting for the user
+ * - needsYou, needsNext: the cursor holds still, waiting for the user
  * - paused: the cursor dims
  * - error: the cursor shakes once
  * - done: the cursor lands with a small bounce and a check mark draws itself
@@ -73,6 +73,7 @@ const cursorVariants: Variants = {
   },
   working: { ...diveKeyframes, opacity: 1, scale: 1, transition: diveTransition },
   needsYou: { ...atRest, transition: { type: "spring", stiffness: 260, damping: 22 } },
+  needsNext: { ...atRest, transition: { type: "spring", stiffness: 260, damping: 22 } },
   paused: { ...atRest, opacity: 0.6, transition: { duration: 0.3 } },
   error: {
     ...atRest,

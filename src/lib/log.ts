@@ -24,6 +24,8 @@ export function describeEvent(event: RunEvent): string | null {
       return `Would ask first (${event.reason}): ${event.command}`;
     case "needsConfirm":
       return `Waiting for your approval (${event.reason}): ${event.command}`;
+    case "needsStep":
+      return `Waiting for you to press Next: ${event.command}`;
     case "denied":
       return `Blocked (${event.reason}): ${event.command}`;
     case "say":
@@ -54,7 +56,7 @@ function describeStop(reason: Extract<RunEvent, { type: "finished" }>["reason"])
     case "done":
       return reason.detail ? `Finished: ${reason.detail}` : "Finished.";
     case "dryRunComplete":
-      return "Dry run complete. Nothing was clicked or typed.";
+      return "Preview complete. Nothing was clicked or typed.";
     case "stopped":
       return "Stopped.";
     case "needsInput":

@@ -3,12 +3,14 @@ import { Text } from "@radix-ui/themes";
 import { VisuallyHidden } from "radix-ui";
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmControls, CountdownLine } from "./ConfirmControls";
+import { NextStepControls } from "./NextStepControls";
 import { Logo } from "./Logo";
 import { PromptPill } from "./PromptPill";
 import { StatusPill } from "./StatusPill";
 import { StopButton } from "./StopButton";
 import {
   answerConfirmation,
+  answerStep,
   hideOverlayWindow,
   openDashboard,
   readReviewSeconds,
@@ -108,6 +110,11 @@ export function OverlayApp() {
   const handleDeclineClick = () =>
     void runCoreCommand(() => answerConfirmation(false), "Could not send your answer.");
 
+  const handleNextClick = () =>
+    void runCoreCommand(() => answerStep(true), "Could not send your answer.");
+  const handleStopStepsClick = () =>
+    void runCoreCommand(() => answerStep(false), "Could not send your answer.");
+
   const handleFarewellFinished = useCallback(() => {
     if (isShowingRef.current) return;
     hideOverlayWindow().catch((hideError: unknown) => {
@@ -125,6 +132,9 @@ export function OverlayApp() {
 
   const isAskingForConfirmation =
     shownStatus?.state === "needsYou" && shownStatus.countdownSeconds !== null;
+  const isWaitingForNextStep =
+    shownStatus?.state === "needsNext" && shownStatus.countdownSeconds !== null;
+  const isCountingDown = isAskingForConfirmation || isWaitingForNextStep;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -173,7 +183,10 @@ export function OverlayApp() {
                   {isAskingForConfirmation && (
                     <ConfirmControls onApprove={handleApproveClick} onDecline={handleDeclineClick} />
                   )}
-                  {isAskingForConfirmation &&
+                  {isWaitingForNextStep && (
+                    <NextStepControls onNext={handleNextClick} onStop={handleStopStepsClick} />
+                  )}
+                  {isCountingDown &&
                     remainingSeconds !== null &&
                     shownStatus.countdownSeconds !== null && (
                       <CountdownLine
@@ -181,7 +194,7 @@ export function OverlayApp() {
                         totalSeconds={shownStatus.countdownSeconds}
                       />
                     )}
-                  {isStoppable(shownStatus.state) && !isAskingForConfirmation && (
+                  {isStoppable(shownStatus.state) && !isCountingDown && (
                     <StopButton onStop={handleStopClick} />
                   )}
                 </StatusPill>

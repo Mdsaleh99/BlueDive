@@ -401,9 +401,10 @@ impl Agent {
             Verdict::Simulate => {
                 self.show_preview(command, step, true);
                 let event = Event::Simulated {
-                    command: command_text,
+                    command: command_text.clone(),
                 };
-                announce(step, event, Outcome::Skipped).await
+                let outcome = announce(step, event, Outcome::Skipped).await;
+                self.pause_for_next_step(&command_text, outcome, step).await
             }
             Verdict::Deny { reason } => {
                 let event = Event::Denied {
@@ -415,10 +416,11 @@ impl Agent {
             Verdict::Confirm { reason } if step.mode != Mode::Drive => {
                 self.show_preview(command, step, true);
                 let event = Event::WouldAsk {
-                    command: command_text,
+                    command: command_text.clone(),
                     reason,
                 };
-                announce(step, event, Outcome::Skipped).await
+                let outcome = announce(step, event, Outcome::Skipped).await;
+                self.pause_for_next_step(&command_text, outcome, step).await
             }
             Verdict::Confirm { reason } => {
                 let ask = Event::NeedsConfirm {
@@ -443,6 +445,39 @@ impl Agent {
                 }
             }
             Verdict::Allow => self.perform(command, command_text, step).await,
+        }
+    }
+
+    /// One step at a time: after a step was shown, waits for the user to press Next. In every
+    /// other mode, and when the run is already ending, `outcome` passes through unchanged.
+    /// Pressing Stop, no answer in time, or a cancelled run all end the run.
+    async fn pause_for_next_step(
+        &self,
+        command_text: &str,
+        outcome: Outcome,
+        step: &StepContext<'_>,
+    ) -> Outcome {
+        if step.mode != Mode::Guide || !matches!(outcome, Outcome::Skipped) {
+            return outcome;
+        }
+        let ask = Event::NeedsStep {
+            command: command_text.to_string(),
+        };
+        if !emit(step.events, step.cancel, ask).await {
+            return Outcome::Finish(StopReason::Stopped);
+        }
+        let pressed_next = tokio::select! {
+            biased;
+            () = step.cancel.cancelled() => false,
+            answer = tokio::time::timeout(
+                CONFIRM_TIMEOUT,
+                self.stepper.wait_for_next(command_text, step.cancel),
+            ) => answer.unwrap_or(false),
+        };
+        if pressed_next {
+            Outcome::Skipped
+        } else {
+            Outcome::Finish(StopReason::Stopped)
         }
     }
 

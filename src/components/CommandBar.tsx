@@ -1,7 +1,8 @@
-import { Button, SegmentedControl, TextField } from "@radix-ui/themes";
+import { Button, SegmentedControl, Text, TextField } from "@radix-ui/themes";
 import { Form } from "radix-ui";
 import { type FormEvent, useState } from "react";
 import type { Mode } from "../lib/api";
+import { MODES_IN_ORDER, MODE_PRESENTATION } from "../lib/modeNames";
 
 interface CommandBarProps {
   running: boolean;
@@ -10,13 +11,6 @@ interface CommandBarProps {
   onRun: (goal: string) => void;
   onStop: () => void;
 }
-
-/** The modes the user can pick, in the order they are shown. */
-const MODE_OPTIONS: readonly { value: Mode; label: string }[] = [
-  { value: "dry-run", label: "Dry run (safe)" },
-  { value: "drive", label: "Drive (acts for real)" },
-  { value: "guide", label: "Guide" },
-];
 
 /** Where the user types a goal, picks a mode, and starts or stops a run. */
 export function CommandBar({ running, mode, onModeChange, onRun, onStop }: CommandBarProps) {
@@ -30,12 +24,12 @@ export function CommandBar({ running, mode, onModeChange, onRun, onStop }: Comma
 
   /** The mode cannot change mid-run, and an empty value means the chosen mode was clicked again. */
   function changeModeFromValue(value: string) {
-    const chosen = MODE_OPTIONS.find((option) => option.value === value);
-    if (chosen && !running) onModeChange(chosen.value);
+    const chosen = MODES_IN_ORDER.find((candidate) => candidate === value);
+    if (chosen && !running) onModeChange(chosen);
   }
 
   return (
-    <Form.Root onSubmit={submitGoal} style={{ display: "flex", gap: "var(--space-2)" }}>
+    <Form.Root onSubmit={submitGoal} style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
       <Form.Field name="goal" style={{ flex: 1, display: "flex" }}>
         <Form.Control asChild>
           <TextField.Root
@@ -49,9 +43,9 @@ export function CommandBar({ running, mode, onModeChange, onRun, onStop }: Comma
         </Form.Control>
       </Form.Field>
       <SegmentedControl.Root aria-label="Mode" value={mode} onValueChange={changeModeFromValue}>
-        {MODE_OPTIONS.map(({ value, label }) => (
-          <SegmentedControl.Item key={value} value={value}>
-            {label}
+        {MODES_IN_ORDER.map((candidate) => (
+          <SegmentedControl.Item key={candidate} value={candidate}>
+            {MODE_PRESENTATION[candidate].name}
           </SegmentedControl.Item>
         ))}
       </SegmentedControl.Root>
@@ -64,6 +58,9 @@ export function CommandBar({ running, mode, onModeChange, onRun, onStop }: Comma
           <Button disabled={!goal.trim()}>Run</Button>
         </Form.Submit>
       )}
+      <Text size="2" color="gray" style={{ flexBasis: "100%" }}>
+        {MODE_PRESENTATION[mode].explanation}
+      </Text>
     </Form.Root>
   );
 }

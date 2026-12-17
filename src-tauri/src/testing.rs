@@ -3,8 +3,8 @@
 //! Each fake stands in for something slow, risky or external (the screen, the keyboard, the
 //! model, the user, Windows itself) so the agent loop can be tested quickly and safely.
 
-use crate::agent::Confirmer;
 use crate::agent::preview::{ActionPreview, PreviewAction};
+use crate::agent::{Confirmer, Stepper};
 use crate::capture::{Capture, CaptureError, Frame, Thumbnail};
 use crate::commands::Command;
 use crate::geometry::ScreenMetrics;
@@ -351,6 +351,33 @@ pub struct FakeConfirmer {
 #[async_trait]
 impl Confirmer for FakeConfirmer {
     async fn confirm(&self, _: &str, _: &str, _: &CancellationToken) -> bool {
+        self.answer
+    }
+}
+
+/// A user who answers every "Next?" the same way, and counts how often they were asked.
+pub struct FakeStepper {
+    pub answer: bool,
+    asked: AtomicUsize,
+}
+
+impl FakeStepper {
+    pub fn answering(answer: bool) -> Self {
+        Self {
+            answer,
+            asked: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn times_asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl Stepper for FakeStepper {
+    async fn wait_for_next(&self, _: &str, _: &CancellationToken) -> bool {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         self.answer
     }
 }
