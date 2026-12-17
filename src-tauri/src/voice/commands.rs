@@ -64,6 +64,7 @@ impl VoiceState {
             tracing::warn!(%error, "could not show that BlueDive is listening");
         }
         self.controller.begin_hold_to_talk();
+        warm_up_planner_connection(app);
     }
 
     /// The key came up: the last phrase is now being turned into words.
@@ -77,6 +78,15 @@ impl VoiceState {
             tracing::warn!(%error, "could not show that BlueDive is transcribing");
         }
     }
+}
+
+/// While the user speaks, opens the connection the run that follows will use, so it starts
+/// without a handshake. It runs on its own task and never blocks listening.
+fn warm_up_planner_connection(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        app.state::<AppState>().warm_up_connection().await;
+    });
 }
 
 impl crate::session::VoiceStop for VoiceController {
@@ -340,6 +350,7 @@ pub fn start_hands_free(app: AppHandle, state: State<'_, VoiceState>) {
     }
     state.controller.start_hands_free();
     if state.controller.is_active() {
+        warm_up_planner_connection(&app);
         let dock = OverlayWindow::new(app);
         if let Err(error) = dock
             .publish_hands_free(true)

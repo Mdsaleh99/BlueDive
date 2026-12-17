@@ -12,6 +12,7 @@
 //! had been typed, so voice cannot skip the safety gate or the Drive consent. Audio and words
 //! stay in memory: nothing here writes them to a file or a log.
 
+use super::latency::{LatencyClock, SystemClock};
 use super::microphone::{Microphone, MicrophoneError, MicrophoneStream, STALL_TIMEOUT, StallWatch};
 use super::prepare::{
     AudioResampler, EarshotDetector, SegmentationMode, SpeechSegmenter, VoiceDetector, input_level,
@@ -19,6 +20,7 @@ use super::prepare::{
 use super::router::SpeechUse;
 use super::wake_word::{is_stop_phrase, strip_wake_word};
 use super::{SpeechError, SpeechToText, Transcript, Utterance, VoiceError};
+use crate::quick;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -187,6 +189,8 @@ struct Listener {
     early_phrases: Vec<JoinHandle<PhraseResult>>,
     /// Hands-free: finished transcripts come back through here.
     results_sender: mpsc::UnboundedSender<PhraseResult>,
+    /// Hold-to-talk: runs from letting go of the key until the Dock shows what was heard.
+    latency: Option<LatencyClock>,
 }
 
 impl Listener {
@@ -301,6 +305,7 @@ impl Listener {
 
     /// The key was released: transcribe what is left and join everything into one goal.
     async fn finish_hold_to_talk(&mut self) -> Ending {
+        self.latency = Some(LatencyClock::start(Arc::new(SystemClock)));
         if let Some(last_phrase) = self.segmenter.finish() {
             self.start_transcribing(last_phrase);
         }
@@ -339,6 +344,9 @@ impl Listener {
         if goal.is_empty() {
             Ending::Finished(VoiceOutcome::NothingUseful)
         } else {
+            if let Some(stopwatch) = self.latency.as_mut() {
+                stopwatch.mark_transcript();
+            }
             Ending::Finished(VoiceOutcome::Goal(goal.to_string()))
         }
     }
@@ -543,11 +551,22 @@ async fn run_session(
         whole_clip: Vec::new(),
         early_phrases: Vec::new(),
         results_sender,
+        latency: None,
     };
 
     match listener.listen(&release, &mut results).await {
         Ending::Stopped => {}
-        Ending::Finished(outcome) => (dependencies.outcomes)(outcome),
+        Ending::Finished(outcome) => {
+            // Whether the goal needs the model is decided before the words are handed over.
+            let used_model = match &outcome {
+                VoiceOutcome::Goal(goal) => Some(!quick::can_finish_without_model(goal)),
+                _ => None,
+            };
+            (dependencies.outcomes)(outcome);
+            if let (Some(used_model), Some(stopwatch)) = (used_model, listener.latency.take()) {
+                stopwatch.finish(used_model).log();
+            }
+        }
         Ending::HandsFreeOff => (dependencies.outcomes)(VoiceOutcome::HandsFreeEnded),
     }
     // Dropping the listener here closes the microphone.

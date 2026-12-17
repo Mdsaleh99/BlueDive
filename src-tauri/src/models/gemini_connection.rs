@@ -11,6 +11,7 @@ use futures_util::{Stream, StreamExt};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -36,6 +37,34 @@ const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(20);
 /// How long to wait before each new attempt after an overload answer. After these retries the
 /// error is shown to the user, so a long outage never hangs the run.
 const OVERLOAD_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+
+/// Keeps one connection for every run, so the secure handshake is paid once and not at the start
+/// of each run. The key is still read from the secret store for each run: a new key builds a
+/// new connection, and nothing here stores the key anywhere but inside the connection.
+#[derive(Default)]
+pub struct SharedConnection {
+    current: Mutex<Option<Arc<GeminiConnection>>>,
+}
+
+impl SharedConnection {
+    /// The connection for `key`, reused if it already exists for this key and address.
+    pub fn get_or_build(
+        &self,
+        key: SecretString,
+        base_url: Url,
+    ) -> Result<Arc<GeminiConnection>, ModelError> {
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = current
+            .as_ref()
+            .filter(|existing| existing.is_built_for(&key, &base_url))
+        {
+            return Ok(Arc::clone(existing));
+        }
+        let fresh = Arc::new(GeminiConnection::new(key, base_url)?);
+        *current = Some(Arc::clone(&fresh));
+        Ok(fresh)
+    }
+}
 
 /// An authenticated connection to the Gemini Interactions API.
 pub struct GeminiConnection {
@@ -72,6 +101,23 @@ impl GeminiConnection {
             base_url,
             key,
         })
+    }
+
+    /// Opens the secure connection ahead of time, so the first real request does not pay for
+    /// the handshake. Best effort: the request carries no key and no content, only a look at the
+    /// server's front door, and any answer at all means the connection is open.
+    pub async fn warm_up(&self) -> Result<(), ModelError> {
+        self.client
+            .head(self.base_url.clone())
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(describe_network_error)
+    }
+
+    /// True if this connection was built with `key` and talks to `base_url`.
+    fn is_built_for(&self, key: &SecretString, base_url: &Url) -> bool {
+        self.base_url == *base_url && self.key.expose_secret() == key.expose_secret()
     }
 
     /// Sends `body` and returns the stream of events of the answer, once the service has
@@ -308,6 +354,53 @@ mod tests {
         )
         .unwrap();
         assert!(!format!("{connection:?}").contains("super-secret-key"));
+    }
+
+    fn key(text: &str) -> SecretString {
+        SecretString::from(text.to_string())
+    }
+
+    fn address() -> Url {
+        Url::parse(GeminiConnection::DEFAULT_BASE_URL).unwrap()
+    }
+
+    #[test]
+    fn the_connection_is_reused_across_runs_until_the_key_changes() {
+        let shared = SharedConnection::default();
+        let first = shared.get_or_build(key("key-one"), address()).unwrap();
+        let second = shared.get_or_build(key("key-one"), address()).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "same key, same connection");
+
+        let third = shared.get_or_build(key("key-two"), address()).unwrap();
+        assert!(
+            !Arc::ptr_eq(&first, &third),
+            "a new key builds a new connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn warming_up_does_not_log_or_store_the_key() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let connection = connection_to(&server);
+        assert!(
+            connection.warm_up().await.is_ok(),
+            "any answer means the connection is open"
+        );
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            !requests[0].headers.contains_key("x-goog-api-key"),
+            "the warm-up request carries no key"
+        );
+        assert!(!format!("{connection:?}").contains("test-key"));
     }
 
     fn connection_to(server: &wiremock::MockServer) -> GeminiConnection {

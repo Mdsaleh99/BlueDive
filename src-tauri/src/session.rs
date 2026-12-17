@@ -9,7 +9,7 @@ use crate::capture::Capture;
 use crate::error::AppError;
 use crate::input::SendInputDriver;
 use crate::models::gemini::GeminiPlanner;
-use crate::models::{GeminiConnection, GeminiJudge, ModelError};
+use crate::models::{GeminiConnection, GeminiJudge, ModelError, SharedConnection};
 use crate::overlay::{DockClearingInput, OverlayStatus, OverlayWindow};
 use crate::quick::AppLauncher;
 use crate::safety::Mode;
@@ -80,6 +80,8 @@ pub struct AppState {
     launcher: Arc<dyn AppLauncher>,
     /// Stopping a run also stops listening, so every stop key ends everything at once.
     voice: Arc<dyn VoiceStop>,
+    /// One Gemini connection reused by every run, so the secure handshake is not repeated.
+    connection: SharedConnection,
     run: RunSlot,
     confirm: ConfirmSlot,
 }
@@ -96,8 +98,27 @@ impl AppState {
             capture,
             launcher,
             voice,
+            connection: SharedConnection::default(),
             run: Arc::default(),
             confirm: Arc::default(),
+        }
+    }
+
+    /// Opens the connection to Gemini ahead of the run that is about to follow, for example while
+    /// the user is still speaking. Best effort: with no key or no network the run itself will
+    /// report the problem, so nothing is shown here.
+    pub async fn warm_up_connection(&self) {
+        let Ok(Some(key)) = self.secrets.get(PROVIDER_GEMINI) else {
+            return;
+        };
+        let Ok(base_url) = Url::parse(GeminiConnection::DEFAULT_BASE_URL) else {
+            return;
+        };
+        let Ok(connection) = self.connection.get_or_build(key, base_url) else {
+            return;
+        };
+        if let Err(error) = connection.warm_up().await {
+            tracing::debug!(%error, "could not warm up the Gemini connection");
         }
     }
 
@@ -269,7 +290,7 @@ pub async fn start_run(
     let model = model
         .filter(|model_name| !model_name.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_MODEL.to_string());
-    let connection = Arc::new(GeminiConnection::new(key, base_url)?);
+    let connection = state.connection.get_or_build(key, base_url)?;
     let planner = GeminiPlanner::new(Arc::clone(&connection), model);
     let judge = GeminiJudge::new(connection, PROGRESS_MODEL);
 

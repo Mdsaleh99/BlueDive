@@ -22,7 +22,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub use gemini_connection::GeminiConnection;
+pub use gemini_connection::{GeminiConnection, SharedConnection};
 pub use gemini_judge::GeminiJudge;
 pub use progress::{ProgressJudge, ProgressRequest, ProgressVerdict};
 

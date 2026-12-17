@@ -33,6 +33,7 @@ pub mod commands;
 mod doctor;
 mod engine;
 mod error;
+mod latency;
 mod local;
 mod microphone;
 mod models;

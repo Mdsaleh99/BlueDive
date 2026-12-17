@@ -12,10 +12,12 @@ use super::settle::{ScreenReaction, SettleTiming, wait_for_settle};
 use super::takeover::Takeover;
 use super::turn::{TurnSetup, TurnSummary};
 use crate::capture::Capture;
+use crate::commands::Command;
+use crate::geometry::ScreenMetrics;
 use crate::input::Input;
 use crate::models::{Planner, ProgressJudge};
-use crate::quick::{self, AppLauncher, KnownApp, QuickAction};
-use crate::safety::{ForegroundWindow, Mode};
+use crate::quick::{self, AppLauncher, ForegroundKind, KnownApp, QuickAction};
+use crate::safety::{self, Ctx, ForegroundWindow, Mode, Verdict};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -178,7 +180,85 @@ impl Agent {
         {
             return reason;
         }
+        let foreground = ForegroundKind::from_title(self.window.title().as_deref());
+        if let Some(command) = quick::shortcut_for(goal, foreground)
+            && let Some(reason) = self.press_shortcut(command, mode, events, cancel).await
+        {
+            return reason;
+        }
         self.run_turns(goal, mode, events, cancel).await
+    }
+
+    /// Presses a shortcut key directly: no screenshot and no model call. It is an ordinary
+    /// command, so it goes through the same safety gate and events as any other action.
+    /// Returns the reason the run ends, or `None` if the model should take over (the gate wants
+    /// the user's say, which the model's normal path already knows how to ask for).
+    async fn press_shortcut(
+        &self,
+        command: Command,
+        mode: Mode,
+        events: &mpsc::Sender<Event>,
+        cancel: &CancellationToken,
+    ) -> Option<StopReason> {
+        let command_text = command.to_string();
+        let planned = Event::Planned {
+            commands: vec![command_text.clone()],
+        };
+        if !emit(events, cancel, planned).await {
+            return Some(StopReason::Stopped);
+        }
+        let verdict = safety::evaluate(
+            &command,
+            mode,
+            &Ctx {
+                window_title: self.window.title(),
+                target_name: None,
+            },
+        );
+        let (event, reason) = match verdict {
+            Verdict::Simulate => (
+                Event::Simulated {
+                    command: command_text,
+                },
+                StopReason::DryRunComplete,
+            ),
+            Verdict::Deny { reason } => (
+                Event::Denied {
+                    command: command_text,
+                    reason: reason.clone(),
+                },
+                StopReason::Blocked(reason),
+            ),
+            Verdict::Confirm { .. } => return None,
+            Verdict::Allow => {
+                // A key press does not depend on the size of the screen, so none is looked up.
+                let unused_screen = ScreenMetrics {
+                    origin_x: 0,
+                    origin_y: 0,
+                    width: 1,
+                    height: 1,
+                };
+                let pressed = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Some(StopReason::Stopped),
+                    pressed = self.input.perform(&command, &unused_screen) => pressed,
+                };
+                if let Err(error) = pressed {
+                    return Some(StopReason::InputError(error.to_string()));
+                }
+                (
+                    Event::Executed {
+                        command: command_text,
+                    },
+                    StopReason::Done("Done.".into()),
+                )
+            }
+        };
+        Some(if emit(events, cancel, event).await {
+            reason
+        } else {
+            StopReason::Stopped
+        })
     }
 
     /// Opens `app` directly. Returns the reason the run ends, or `None` if the program could
@@ -833,6 +913,68 @@ mod tests {
         let (reason, _) = run(&agent, "open notepad", Mode::Drive).await;
         assert!(matches!(reason, StopReason::Done(_)));
         assert_eq!(planner.calls(), 1, "the model took over");
+    }
+
+    #[tokio::test]
+    async fn scroll_down_presses_the_key_without_calling_the_model() {
+        let (agent, planner, input, _) =
+            Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing()).agent();
+        let (reason, events) = run(&agent, "scroll down", Mode::Drive).await;
+        assert_eq!(reason, StopReason::Done("Done.".into()));
+        assert_eq!(input.performed().len(), 1);
+        assert_eq!(planner.calls(), 0);
+        assert!(events.iter().any(|e| matches!(e, Event::Executed { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_shortcut_in_a_dry_run_presses_nothing() {
+        let (agent, planner, input, _) =
+            Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing()).agent();
+        let (reason, events) = run(&agent, "scroll down", Mode::DryRun).await;
+        assert_eq!(reason, StopReason::DryRunComplete);
+        assert!(input.performed().is_empty());
+        assert_eq!(planner.calls(), 0);
+        assert!(events.iter().any(|e| matches!(e, Event::Simulated { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_browser_shortcut_in_another_program_goes_to_the_model() {
+        let (agent, planner, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![done()])]),
+            FakeCapture::changing(),
+        )
+        .focused_on("Untitled - Notepad")
+        .agent();
+        run(&agent, "go back", Mode::Drive).await;
+        assert!(input.performed().is_empty());
+        assert_eq!(planner.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_browser_shortcut_acts_when_a_browser_is_in_front() {
+        let (agent, planner, input, _) =
+            Rig::new(ScriptedPlanner::once(vec![]), FakeCapture::changing())
+                .focused_on("Inbox - Google Chrome")
+                .agent();
+        let (reason, _) = run(&agent, "go back", Mode::Drive).await;
+        assert!(matches!(reason, StopReason::Done(_)));
+        assert_eq!(input.performed().len(), 1);
+        assert_eq!(planner.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn shortcuts_still_pass_through_the_safety_gate() {
+        // In a permission window the gate wants the user's say for any action. The shortcut steps
+        // aside, so the model's normal path (which knows how to ask) takes over and nothing is pressed.
+        let (agent, planner, input, _) = Rig::new(
+            ScriptedPlanner::once(vec![turn(vec![done()])]),
+            FakeCapture::changing(),
+        )
+        .focused_on("User Account Control")
+        .agent();
+        run(&agent, "scroll down", Mode::Drive).await;
+        assert!(input.performed().is_empty(), "nothing is pressed unasked");
+        assert_eq!(planner.calls(), 1);
     }
 
     #[tokio::test]
