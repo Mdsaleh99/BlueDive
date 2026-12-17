@@ -69,6 +69,22 @@ impl ActiveRun {
     }
 }
 
+/// Whether the user has agreed, in this session of the app, to let BlueDive click and type for
+/// real. The agreement is asked for in the dashboard. The core keeps the answer and checks it for
+/// every run, so no window can start a Drive run on its own say-so.
+#[derive(Debug, Default)]
+struct DriveConsent(AtomicBool);
+
+impl DriveConsent {
+    fn grant(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_granted(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 type RunSlot = Arc<Mutex<Option<ActiveRun>>>;
 type ConfirmSlot = Arc<Mutex<Option<oneshot::Sender<bool>>>>;
 
@@ -82,6 +98,7 @@ pub struct AppState {
     voice: Arc<dyn VoiceStop>,
     /// One Gemini connection reused by every run, so the secure handshake is not repeated.
     connection: SharedConnection,
+    drive_consent: DriveConsent,
     run: RunSlot,
     confirm: ConfirmSlot,
 }
@@ -99,6 +116,7 @@ impl AppState {
             launcher,
             voice,
             connection: SharedConnection::default(),
+            drive_consent: DriveConsent::default(),
             run: Arc::default(),
             confirm: Arc::default(),
         }
@@ -259,6 +277,18 @@ async fn run_and_forward(
     let _ = forwarder.await;
 }
 
+/// Records that the user accepted the Drive mode warning in the dashboard.
+#[tauri::command]
+pub fn grant_drive_consent(state: State<'_, AppState>) {
+    state.drive_consent.grant();
+}
+
+/// Whether Drive mode has been agreed to, so the Dock can offer it.
+#[tauri::command]
+pub fn is_drive_consented(state: State<'_, AppState>) -> bool {
+    state.drive_consent.is_granted()
+}
+
 /// Starts a run. Any run already in progress is stopped first.
 #[tauri::command]
 pub async fn start_run(
@@ -279,6 +309,12 @@ pub async fn start_run(
         return Err(AppError::Message(format!(
             "The goal is too long (limit {MAX_GOAL_LEN} characters)."
         )));
+    }
+
+    if mode == Mode::Drive && !state.drive_consent.is_granted() {
+        return Err(AppError::Message(
+            "Drive mode needs your agreement first. Turn it on in the dashboard.".into(),
+        ));
     }
 
     let key = state
@@ -397,6 +433,14 @@ pub fn delete_key(state: State<'_, AppState>, provider: String) -> Result<(), Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_consent_starts_off_and_stays_on_once_granted() {
+        let consent = DriveConsent::default();
+        assert!(!consent.is_granted());
+        consent.grant();
+        assert!(consent.is_granted());
+    }
 
     #[test]
     fn user_input_stops_a_driving_run_after_the_grace_period() {

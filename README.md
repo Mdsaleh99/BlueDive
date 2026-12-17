@@ -100,6 +100,7 @@ Speaking is only another way of typing: the words you say go through exactly the
 - **Hands-free:** double-click the microphone button in the Dock, then start your request with the wake word (default "BlueDive"), for example "BlueDive, open Notepad". Say "stop" to stop. It turns itself off after a minute of silence, or ten minutes in all.
 - **Review before Drive runs:** when BlueDive is allowed to click and type for real, what it heard stays on screen for a moment (1.5 seconds by default) so you can press `Esc` or edit it. Dry-run and guide runs start at once. Set it to 0 to start at once everywhere.
 - **Esc twice** also stops listening.
+- **Drive from the Dock:** the Dock starts dry runs. After you accept the Drive warning in the dashboard, a button in the Dock switches to Drive, and spoken goals then get the review time first. The core checks your agreement for every Drive run.
 
 ### What leaves your computer
 

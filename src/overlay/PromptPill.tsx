@@ -1,10 +1,11 @@
 import { IconButton, TextField, Tooltip } from "@radix-ui/themes";
-import { ArrowUp, LayoutDashboard } from "lucide-react";
+import { ArrowUp, LayoutDashboard, MousePointerClick } from "lucide-react";
 import { Form } from "radix-ui";
 import { motion } from "motion/react";
 import { type FormEvent, type KeyboardEvent, useState } from "react";
 import { CountdownLine } from "./ConfirmControls";
 import { HandsFreeButton } from "./HandsFreeButton";
+import type { DockRunMode } from "./useDockRunMode";
 import type { TranscriptReview } from "./useTranscriptReview";
 
 interface PromptPillProps {
@@ -15,6 +16,7 @@ interface PromptPillProps {
   onDismiss: () => void;
   /** Words the user spoke, waiting to be reviewed. While they wait, they fill the field. */
   review: TranscriptReview;
+  runMode: DockRunMode;
   isHandsFreeOn: boolean;
   onStartHandsFree: () => void;
   onStopHandsFree: () => void;
@@ -30,6 +32,7 @@ export function PromptPill({
   onOpenDashboard,
   onDismiss,
   review,
+  runMode,
   isHandsFreeOn,
   onStartHandsFree,
   onStopHandsFree,
@@ -97,6 +100,24 @@ export function PromptPill({
           </Form.Control>
         </Form.Field>
       </Form.Root>
+      <Tooltip content={driveTooltip(runMode)}>
+        {/* A span keeps the tooltip working while the button is disabled. */}
+        <span>
+          <IconButton
+            className="control-button"
+            variant={runMode.mode === "drive" ? "solid" : "ghost"}
+            color={runMode.mode === "drive" ? "amber" : "gray"}
+            radius="large"
+            size="1"
+            aria-label="Drive mode"
+            aria-pressed={runMode.mode === "drive"}
+            disabled={!runMode.isDriveAvailable}
+            onClick={runMode.toggleDrive}
+          >
+            <MousePointerClick size={15} aria-hidden="true" />
+          </IconButton>
+        </span>
+      </Tooltip>
       <HandsFreeButton isOn={isHandsFreeOn} onStart={onStartHandsFree} onStop={onStopHandsFree} />
       <Tooltip content="Open dashboard">
         <IconButton
@@ -116,4 +137,12 @@ export function PromptPill({
       )}
     </motion.div>
   );
+}
+
+/** Says what the Drive button does right now, in words. */
+function driveTooltip(runMode: DockRunMode): string {
+  if (!runMode.isDriveAvailable) return "Drive mode is off. Turn it on in the dashboard first.";
+  return runMode.mode === "drive"
+    ? "Drive mode: BlueDive will click and type. Click to go back to dry run."
+    : "Dry run: nothing is touched. Click for Drive mode.";
 }

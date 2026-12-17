@@ -58,6 +58,8 @@ export interface Api {
   saveKey(key: string): Promise<void>;
   hasKey(): Promise<boolean>;
   deleteKey(): Promise<void>;
+  /** Tells the core the user accepted the Drive mode warning. */
+  grantDriveConsent(): Promise<void>;
 }
 
 /** The only provider supported so far. */
@@ -75,4 +77,5 @@ export const tauriApi: Api = {
   saveKey: (key) => invoke("save_key", { provider: PROVIDER, key }),
   hasKey: () => invoke<boolean>("has_key", { provider: PROVIDER }),
   deleteKey: () => invoke("delete_key", { provider: PROVIDER }),
+  grantDriveConsent: () => invoke("grant_drive_consent"),
 };

@@ -13,6 +13,7 @@ function fakeApi(hasKey: boolean): Api {
     saveKey: vi.fn(async () => {}),
     hasKey: vi.fn(async () => hasKey),
     deleteKey: vi.fn(async () => {}),
+    grantDriveConsent: vi.fn(async () => {}),
   };
 }
 

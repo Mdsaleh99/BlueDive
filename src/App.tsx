@@ -16,6 +16,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode>("dry-run");
   const [driveConsented, setDriveConsented] = useState(false);
   const [askingConsent, setAskingConsent] = useState(false);
+  const [consentProblem, setConsentProblem] = useState<string | null>(null);
 
   /** Drive mode needs explicit consent once per session. */
   function chooseMode(next: Mode) {
@@ -23,6 +24,21 @@ export default function App() {
       setAskingConsent(true);
     } else {
       setMode(next);
+    }
+  }
+
+  /** Records the agreement in the core, which checks it for every run, then switches to Drive. */
+  async function acceptDriveConsent() {
+    try {
+      await tauriApi.grantDriveConsent();
+      setConsentProblem(null);
+      setDriveConsented(true);
+      setMode("drive");
+    } catch (consentError) {
+      console.error("Could not record the Drive mode agreement:", consentError);
+      setConsentProblem("Could not turn on Drive mode. Please try again.");
+    } finally {
+      setAskingConsent(false);
     }
   }
 
@@ -44,6 +60,11 @@ export default function App() {
             onRun={(goal) => void run.start(goal, mode)}
             onStop={run.stop}
           />
+          {consentProblem !== null && (
+            <Callout.Root color="red" role="alert">
+              <Callout.Text>{consentProblem}</Callout.Text>
+            </Callout.Root>
+          )}
           {run.error && (
             <Callout.Root color="red" role="alert">
               <Callout.Text>{run.error}</Callout.Text>
@@ -56,11 +77,7 @@ export default function App() {
 
         {askingConsent && (
           <ConsentDialog
-            onAccept={() => {
-              setDriveConsented(true);
-              setMode("drive");
-              setAskingConsent(false);
-            }}
+            onAccept={() => void acceptDriveConsent()}
             onCancel={() => setAskingConsent(false)}
           />
         )}

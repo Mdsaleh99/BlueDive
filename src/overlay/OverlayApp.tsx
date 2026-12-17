@@ -8,7 +8,6 @@ import { PromptPill } from "./PromptPill";
 import { StatusPill } from "./StatusPill";
 import { StopButton } from "./StopButton";
 import {
-  DOCK_RUN_MODE,
   answerConfirmation,
   hideOverlayWindow,
   openDashboard,
@@ -19,6 +18,7 @@ import {
 import type { OverlayStatus } from "./overlayStatus";
 import { announcementFor, dismissDelayMilliseconds, isStoppable } from "./statusModel";
 import { useCountdown } from "./useCountdown";
+import { useDockRunMode } from "./useDockRunMode";
 import { useElapsedSeconds } from "./useElapsedSeconds";
 import { useHandsFreeMode } from "./useHandsFreeMode";
 import { useMicrophoneLevel } from "./useMicrophoneLevel";
@@ -32,6 +32,7 @@ import { useTranscriptReview } from "./useTranscriptReview";
  */
 export function OverlayApp() {
   const status = useOverlayStatus();
+  const runMode = useDockRunMode(status?.state === "ready");
   const [commandProblem, setCommandProblem] = useState<string | null>(null);
 
   // A new status from the core replaces any earlier "could not do that" message.
@@ -74,7 +75,7 @@ export function OverlayApp() {
    *  written for the user ("Type what you want first", or a missing API key). */
   const handleGoalSubmit = async (goal: string) => {
     try {
-      await startRunFromDock(goal);
+      await startRunFromDock(goal, runMode.mode);
     } catch (startError) {
       console.error("Could not start the run:", startError);
       setCommandProblem(typeof startError === "string" ? startError : "Could not start the run.");
@@ -83,7 +84,7 @@ export function OverlayApp() {
 
   // Spoken words are reviewed (Drive only) and then started exactly like typed ones.
   const review = useTranscriptReview({
-    mode: DOCK_RUN_MODE,
+    mode: runMode.mode,
     readReviewSeconds,
     submitGoal: (goal) => void handleGoalSubmit(goal),
   });
@@ -152,6 +153,7 @@ export function OverlayApp() {
                     onOpenDashboard={() => void handleDashboardClick()}
                     onDismiss={() => void handleDismiss()}
                     review={review}
+                    runMode={runMode}
                     isHandsFreeOn={handsFree.isHandsFreeOn}
                     onStartHandsFree={() => void handsFree.startHandsFree()}
                     onStopHandsFree={() => void handsFree.stopHandsFree()}
